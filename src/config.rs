@@ -1,0 +1,185 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+use crate::cli::{Profile, ScanArgs, StaleFolderMode, StaleMode};
+use crate::model::ScanConfigSnapshot;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Config {
+    pub profile: Profile,
+    pub roots: Vec<PathBuf>,
+    pub stale_days: u64,
+    pub stale_mode: StaleMode,
+    pub stale_folder_mode: StaleFolderMode,
+    pub quarantine_dir: PathBuf,
+    pub include_package_caches: bool,
+    pub follow_symlinks: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            profile: Profile::MacDefault,
+            roots: Vec::new(),
+            stale_days: 180,
+            stale_mode: StaleMode::Mtime,
+            stale_folder_mode: StaleFolderMode::SelfMode,
+            quarantine_dir: default_quarantine_dir(),
+            include_package_caches: false,
+            follow_symlinks: false,
+        }
+    }
+}
+
+impl Config {
+    pub fn load(path: Option<&Path>) -> Result<Self> {
+        let Some(path) = path else {
+            return Ok(Self::default());
+        };
+        let content = fs::read_to_string(path)
+            .with_context(|| format!("failed to read config file: {}", path.display()))?;
+        let cfg: Self = toml::from_str(&content)
+            .with_context(|| format!("failed to parse TOML config: {}", path.display()))?;
+        Ok(cfg)
+    }
+
+    pub fn merged_with_scan_args(mut self, args: &ScanArgs) -> Result<Self> {
+        if let Some(profile) = args.profile {
+            self.profile = profile;
+        }
+        if !args.roots.is_empty() {
+            self.roots = args.roots.clone();
+        }
+        if let Some(days) = args.stale_days {
+            self.stale_days = days;
+        }
+        if let Some(stale) = &args.stale {
+            let dur = humantime::parse_duration(stale)
+                .with_context(|| format!("invalid --stale duration: {stale}"))?;
+            let days = dur.as_secs().div_ceil(86_400);
+            self.stale_days = days.max(1);
+        }
+        if let Some(mode) = args.stale_mode {
+            self.stale_mode = mode;
+        }
+        if let Some(mode) = args.stale_folder_mode {
+            self.stale_folder_mode = mode;
+        }
+        if let Some(dir) = &args.quarantine_dir {
+            self.quarantine_dir = dir.clone();
+        }
+        if let Some(v) = args.include_package_caches {
+            self.include_package_caches = v;
+        }
+        if let Some(v) = args.follow_symlinks {
+            self.follow_symlinks = v;
+        }
+        Ok(self)
+    }
+
+    pub fn snapshot(&self, dry_run: bool) -> ScanConfigSnapshot {
+        ScanConfigSnapshot {
+            profile: self.profile,
+            roots: self.roots.clone(),
+            stale_days: self.stale_days,
+            stale_mode: self.stale_mode,
+            stale_folder_mode: self.stale_folder_mode,
+            quarantine_dir: self.quarantine_dir.clone(),
+            include_package_caches: self.include_package_caches,
+            follow_symlinks: self.follow_symlinks,
+            dry_run,
+        }
+    }
+}
+
+fn default_quarantine_dir() -> PathBuf {
+    if let Some(home) = std::env::var_os("HOME") {
+        return PathBuf::from(home).join(".cleaanup").join("quarantine");
+    }
+    PathBuf::from(".cleaanup/quarantine")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::{Profile, ScanArgs, StaleMode};
+
+    #[test]
+    fn defaults_match_locked_decisions() {
+        let cfg = Config::default();
+        assert_eq!(cfg.profile, Profile::MacDefault);
+        assert_eq!(cfg.stale_days, 180);
+        assert_eq!(cfg.stale_mode, StaleMode::Mtime);
+        assert!(!cfg.include_package_caches);
+        assert!(!cfg.follow_symlinks);
+        assert!(cfg.quarantine_dir.ends_with(".cleaanup/quarantine"));
+    }
+
+    #[test]
+    fn cli_overrides_config_values() {
+        let cfg = Config {
+            stale_days: 30,
+            stale_mode: StaleMode::Atime,
+            ..Config::default()
+        };
+        let args = ScanArgs {
+            stale_days: Some(10),
+            stale_mode: Some(StaleMode::Mtime),
+            include_package_caches: Some(true),
+            ..ScanArgs::default()
+        };
+        let merged = cfg.merged_with_scan_args(&args).expect("merge");
+        assert_eq!(merged.stale_days, 10);
+        assert_eq!(merged.stale_mode, StaleMode::Mtime);
+        assert!(merged.include_package_caches);
+    }
+
+    #[test]
+    fn stale_duration_overrides_stale_days() {
+        let cfg = Config::default();
+        let args = ScanArgs {
+            stale_days: Some(30),
+            stale: Some("48h".to_string()),
+            ..ScanArgs::default()
+        };
+        let merged = cfg.merged_with_scan_args(&args).expect("merge");
+        assert_eq!(merged.stale_days, 2);
+    }
+}
+
+#[test]
+fn loads_config_from_toml_and_merges_cli() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    std::fs::write(
+        &path,
+        r#"
+profile = "home"
+stale_days = 45
+stale_mode = "mtime"
+stale_folder_mode = "self"
+quarantine_dir = "/tmp/q"
+include_package_caches = false
+follow_symlinks = false
+"#,
+    )
+    .expect("write config");
+
+    let cfg = Config::load(Some(&path)).expect("load");
+    assert_eq!(cfg.profile, Profile::Home);
+    assert_eq!(cfg.stale_days, 45);
+    assert_eq!(cfg.stale_mode, StaleMode::Mtime);
+
+    let args = ScanArgs {
+        stale_days: Some(10),
+        ..ScanArgs::default()
+    };
+    let merged = cfg.merged_with_scan_args(&args).expect("merge");
+    assert_eq!(merged.profile, Profile::Home); // from config
+    assert_eq!(merged.stale_days, 10); // CLI overrides config
+    assert_eq!(merged.quarantine_dir, PathBuf::from("/tmp/q"));
+}

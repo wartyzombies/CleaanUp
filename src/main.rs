@@ -1,24 +1,46 @@
-mod cli;
-mod config;
-mod model;
-
 use std::process::ExitCode;
 
 use clap::Parser;
-
-use crate::cli::{Cli, Command, ScanArgs};
-use crate::config::Config;
-use crate::model::{HostInfo, SCHEMA_VERSION, ScanReport, ScannedRoot, Summary};
+use cleaanup::cli::{Cli, Command, ScanArgs};
+use cleaanup::config::Config;
+use cleaanup::errors::{AppError, ExitKind};
+use cleaanup::model::{HostInfo, SCHEMA_VERSION, ScanReport, ScannedRoot, Summary};
+use cleaanup::safety;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("error: {err:#}");
-            ExitCode::from(2)
+            let kind = classify_error(&err);
+            log_error(kind, &err);
+            kind.exit_code()
         }
     }
+}
+
+fn classify_error(err: &anyhow::Error) -> ExitKind {
+    if let Some(app) = err.downcast_ref::<AppError>() {
+        return app.kind;
+    }
+    // Config/arg parsing done by us (not clap) is treated as usage.
+    let msg = err.to_string().to_lowercase();
+    if msg.contains("invalid --stale")
+        || msg.contains("failed to parse toml config")
+        || msg.contains("failed to read config file")
+    {
+        return ExitKind::Usage;
+    }
+    ExitKind::Usage
+}
+
+fn log_error(kind: ExitKind, err: &anyhow::Error) {
+    let level = match kind {
+        ExitKind::Success => "info",
+        ExitKind::Usage | ExitKind::Refused => "error",
+        ExitKind::Partial => "warn",
+    };
+    eprintln!("level={level} exit_code={} msg={err:#}", kind.code());
 }
 
 fn run(cli: Cli) -> anyhow::Result<()> {
@@ -36,30 +58,57 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 ..ScanArgs::default()
             };
             let merged = cfg.merged_with_scan_args(&scan_args)?;
+            validate_config(&merged)?;
             print_roots(&merged);
             Ok(())
         }
         Command::List(_) => {
-            anyhow::bail!("`list` is not implemented yet (planned in M4-1)")
+            Err(AppError::usage("`list` is not implemented yet (planned in M4-1)").into())
         }
         Command::Export(_) => {
-            anyhow::bail!("`export` is not implemented yet (planned in M4-2)")
+            Err(AppError::usage("`export` is not implemented yet (planned in M4-2)").into())
         }
         Command::Quarantine(_) => {
-            anyhow::bail!("`quarantine` is not implemented yet (planned in M5-1)")
+            Err(AppError::usage("`quarantine` is not implemented yet (planned in M5-1)").into())
         }
         Command::Restore(_) => {
-            anyhow::bail!("`restore` is not implemented yet (planned in M5-2)")
+            Err(AppError::usage("`restore` is not implemented yet (planned in M5-2)").into())
         }
         Command::Delete(_) => {
-            anyhow::bail!("`delete` is not implemented yet (planned in M6-1)")
+            Err(AppError::usage("`delete` is not implemented yet (planned in M6-1)").into())
         }
     }
+}
+
+fn validate_config(config: &Config) -> anyhow::Result<()> {
+    // Validate quarantine dir is not an unsafe target itself.
+    let q = safety::normalize_path(&config.quarantine_dir);
+    if q.as_os_str().is_empty() || q.as_os_str() == "/" {
+        return Err(
+            AppError::refused(format!("refused: invalid quarantine_dir: {}", q.display())).into(),
+        );
+    }
+    // Quarantine dir may live under home; but never be a protected system path.
+    if safety::is_protected_system_path(&q) {
+        return Err(AppError::refused(format!(
+            "refused: quarantine_dir is a protected system path: {}",
+            q.display()
+        ))
+        .into());
+    }
+
+    for root in &config.roots {
+        safety::validate_target_path(root, &config.quarantine_dir)
+            .map_err(|e| AppError::refused(e.to_string()))?;
+    }
+    Ok(())
 }
 
 fn run_scan(cli: &Cli, args: &ScanArgs) -> anyhow::Result<()> {
     let cfg = Config::load(cli.config.as_deref())?;
     let merged = cfg.merged_with_scan_args(args)?;
+    validate_config(&merged)?;
+
     let report = build_initial_report(&merged, cli.dry_run);
 
     // Report-only: no filesystem mutation. Print canonical JSON to stdout.
@@ -67,13 +116,14 @@ fn run_scan(cli: &Cli, args: &ScanArgs) -> anyhow::Result<()> {
     println!("{json}");
 
     if let Some(path) = &args.report_out {
-        if let Some(parent) = path.parent()
+        let out = safety::normalize_path(path);
+        if let Some(parent) = out.parent()
             && !parent.as_os_str().is_empty()
         {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(path, json.as_bytes())?;
-        eprintln!("report written to {}", path.display());
+        std::fs::write(&out, json.as_bytes())?;
+        eprintln!("report written to {}", out.display());
     }
 
     Ok(())
@@ -98,11 +148,14 @@ fn resolve_roots(config: &Config) -> Vec<ScannedRoot> {
     let mut roots: Vec<ScannedRoot> = config
         .roots
         .iter()
-        .map(|p| ScannedRoot {
-            path: p.clone(),
-            kind: "configured".to_string(),
-            exists: p.exists(),
-            tags: vec!["configured".to_string()],
+        .map(|p| {
+            let normalized = safety::normalize_path(p);
+            ScannedRoot {
+                path: normalized.clone(),
+                kind: "configured".to_string(),
+                exists: normalized.exists(),
+                tags: vec!["configured".to_string()],
+            }
         })
         .collect();
 

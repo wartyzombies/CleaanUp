@@ -1,13 +1,12 @@
+# AGENTS.md — CleaanUp
+
 ## Agent skills
 
 ### Issue tracker
-
-Issues and specs for this repo live in GitHub Issues (`gh` CLI, repo `wartyzombies/CleaanUp`). See `docs/agents/issue-tracker.md`.
+Issues are tracked in GitHub Issues (repo `wartyzombies/CleaanUp`). See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
-
-Default five-role triage labels (label names match role names). See `docs/agents/triage-labels.md`.
+Default mattpocock/skills label vocabulary, unchanged. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
-
-Single-context domain docs (root `GLOSSARY.md` + `docs/adr/`). See `docs/agents/domain.md`.
+Single-context layout: `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agents/domain.md`.

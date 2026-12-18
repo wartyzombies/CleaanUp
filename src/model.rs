@@ -16,6 +16,8 @@ pub struct ScanReport {
     pub roots: Vec<ScannedRoot>,
     pub summary: Summary,
     pub findings: Vec<Finding>,
+    pub inventory: Vec<InventoryRecord>,
+    pub warnings: Vec<ScanWarning>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -104,6 +106,26 @@ pub struct Fingerprint {
     pub device: Option<u64>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InventoryRecord {
+    pub path: PathBuf,
+    pub entry_type: String, // file|dir|symlink|bundle|other
+    pub size_bytes: Option<u64>,
+    pub timestamps: Timestamps,
+    pub permissions: Option<String>,
+    pub readable: bool,
+    pub scan_root: PathBuf,
+    pub tags: Vec<String>,
+    pub is_symlink: bool,
+    pub is_symlink_target_followed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ScanWarning {
+    pub path: PathBuf,
+    pub message: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,6 +181,8 @@ mod tests {
                     device: Some(2),
                 }),
             }],
+            inventory: vec![],
+            warnings: vec![],
         };
 
         let json = serde_json::to_string(&report).expect("serialize");

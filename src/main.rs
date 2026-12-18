@@ -6,6 +6,7 @@ use cleaanup::config::Config;
 use cleaanup::errors::{AppError, ExitKind};
 use cleaanup::model::{HostInfo, SCHEMA_VERSION, ScanReport, ScannedRoot, Summary};
 use cleaanup::safety;
+use cleaanup::walk;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -109,7 +110,7 @@ fn run_scan(cli: &Cli, args: &ScanArgs) -> anyhow::Result<()> {
     let merged = cfg.merged_with_scan_args(args)?;
     validate_config(&merged)?;
 
-    let report = build_initial_report(&merged, cli.dry_run);
+    let report = build_initial_report(&merged, cli.dry_run)?;
 
     // Report-only: no filesystem mutation. Print canonical JSON to stdout.
     let json = serde_json::to_string_pretty(&report)?;
@@ -129,18 +130,26 @@ fn run_scan(cli: &Cli, args: &ScanArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn build_initial_report(config: &Config, dry_run: bool) -> ScanReport {
+fn build_initial_report(config: &Config, dry_run: bool) -> anyhow::Result<ScanReport> {
     let roots = resolve_roots(config);
-    ScanReport {
+    let (inventory, warnings) = walk::walk_inventory(config)?;
+    let summary = Summary {
+        errors: warnings.len(),
+        ..Summary::default()
+    };
+
+    Ok(ScanReport {
         schema_version: SCHEMA_VERSION,
         tool_version: env!("CARGO_PKG_VERSION").to_string(),
         generated_at: humantime::format_rfc3339(std::time::SystemTime::now()).to_string(),
         host: host_info(),
         config: config.snapshot(dry_run),
         roots,
-        summary: Summary::default(),
+        summary,
         findings: Vec::new(),
-    }
+        inventory,
+        warnings,
+    })
 }
 
 fn resolve_roots(config: &Config) -> Vec<ScannedRoot> {

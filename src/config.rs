@@ -18,6 +18,12 @@ pub struct Config {
     pub quarantine_dir: PathBuf,
     pub include_package_caches: bool,
     pub follow_symlinks: bool,
+    /// Glob-like path/name excludes (substring match on path components/paths for v1).
+    pub excludes: Vec<String>,
+    /// Max directory depth (walkdir min_depth=0 semantics; None = unlimited).
+    pub max_depth: Option<usize>,
+    /// Include hidden files/dirs (dotfiles). Default true for scan completeness.
+    pub include_hidden: bool,
 }
 
 impl Default for Config {
@@ -31,6 +37,9 @@ impl Default for Config {
             quarantine_dir: default_quarantine_dir(),
             include_package_caches: false,
             follow_symlinks: false,
+            excludes: Vec::new(),
+            max_depth: None,
+            include_hidden: true,
         }
     }
 }
@@ -77,6 +86,15 @@ impl Config {
         }
         if let Some(v) = args.follow_symlinks {
             self.follow_symlinks = v;
+        }
+        if !args.excludes.is_empty() {
+            self.excludes = args.excludes.clone();
+        }
+        if let Some(v) = args.max_depth {
+            self.max_depth = Some(v);
+        }
+        if let Some(v) = args.include_hidden {
+            self.include_hidden = v;
         }
         Ok(self)
     }

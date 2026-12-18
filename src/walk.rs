@@ -1,0 +1,250 @@
+use std::fs;
+use std::path::Path;
+use std::time::SystemTime;
+
+use anyhow::Result;
+use walkdir::WalkDir;
+
+use crate::config::Config;
+use crate::model::{InventoryRecord, ScanWarning, Timestamps};
+use crate::safety;
+
+pub fn walk_inventory(config: &Config) -> Result<(Vec<InventoryRecord>, Vec<ScanWarning>)> {
+    let mut records = Vec::new();
+    let mut warnings = Vec::new();
+
+    for root in &config.roots {
+        let root_norm = safety::normalize_path(root);
+        if let Some(reason) = safety::deny_reason(&root_norm, &config.quarantine_dir) {
+            warnings.push(ScanWarning {
+                path: root_norm.clone(),
+                message: reason.message().to_string(),
+            });
+            continue;
+        }
+        if !root_norm.exists() {
+            warnings.push(ScanWarning {
+                path: root_norm.clone(),
+                message: "scan root does not exist".to_string(),
+            });
+            continue;
+        }
+
+        let mut walker = WalkDir::new(&root_norm).follow_links(config.follow_symlinks);
+        if let Some(max_depth) = config.max_depth {
+            // walkdir max_depth is number of dirs below root; 0 means only root
+            walker = walker.max_depth(max_depth);
+        }
+
+        let iter = walker.into_iter();
+        // handle hidden by filtering; WalkDir has no hidden toggle except min_depth/filter_entry
+        // we'll manually skip hidden when include_hidden is false.
+        let iter = iter.filter_entry(|e| {
+            if config.include_hidden {
+                return true;
+            }
+            let name = e.file_name().to_string_lossy();
+            if name == "." {
+                return true;
+            }
+            !name.starts_with('.')
+        });
+
+        for entry_res in iter {
+            let entry = match entry_res {
+                Ok(e) => e,
+                Err(e) => {
+                    let path = e
+                        .path()
+                        .map(|p| p.to_path_buf())
+                        .unwrap_or_else(|| root_norm.clone());
+                    warnings.push(ScanWarning {
+                        path,
+                        message: format!("walk error: {e}"),
+                    });
+                    continue;
+                }
+            };
+
+            let path = entry.path().to_path_buf();
+            let normalized = safety::normalize_path(&path);
+
+            // never follow/report into protected paths
+            if safety::is_protected_system_path(&normalized) {
+                warnings.push(ScanWarning {
+                    path: normalized.clone(),
+                    message: "skipped protected system path".to_string(),
+                });
+                continue;
+            }
+
+            // excludes: simple substring match against full path and file name
+            if is_excluded(&normalized, &config.excludes) {
+                continue;
+            }
+
+            // use symlink_metadata by default (walkdir metadata() follows symlink when follow_links true;
+            // but we default false). We still prefer symlink_metadata for correctness.
+            let meta = match fs::symlink_metadata(&normalized) {
+                Ok(m) => m,
+                Err(err) => {
+                    warnings.push(ScanWarning {
+                        path: normalized.clone(),
+                        message: format!("metadata error: {err}"),
+                    });
+                    continue;
+                }
+            };
+
+            let ft = meta.file_type();
+            let is_symlink = ft.is_symlink();
+            let is_dir = ft.is_dir();
+            let is_file = ft.is_file();
+
+            // bundle detection (macOS .app / .bundle etc.) - treat as dir-bundle type
+            let entry_type = if is_symlink {
+                "symlink".to_string()
+            } else if is_dir {
+                if is_bundle_dir(&normalized) {
+                    "bundle".to_string()
+                } else {
+                    "dir".to_string()
+                }
+            } else if is_file {
+                "file".to_string()
+            } else {
+                "other".to_string()
+            };
+
+            let size_bytes = if is_file { Some(meta.len()) } else { None };
+            let timestamps = timestamps_from_metadata(&meta);
+            let permissions = permissions_string(&meta);
+            let readable = is_readable(&normalized, &meta);
+
+            let mut tags = vec!["inventory".to_string()];
+            if is_symlink {
+                tags.push("symlink".to_string());
+            }
+            if is_bundle_dir(&normalized) {
+                tags.push("bundle".to_string());
+            }
+            if is_hidden_name(&normalized) {
+                tags.push("hidden".to_string());
+            }
+
+            records.push(InventoryRecord {
+                path: normalized,
+                entry_type,
+                size_bytes,
+                timestamps,
+                permissions,
+                readable,
+                scan_root: root_norm.clone(),
+                tags,
+                is_symlink,
+                is_symlink_target_followed: config.follow_symlinks && is_symlink,
+            });
+        }
+    }
+
+    // deterministic
+    records.sort_by(|a, b| a.path.cmp(&b.path));
+    warnings.sort_by(|a, b| a.path.cmp(&b.path).then(a.message.cmp(&b.message)));
+    Ok((records, warnings))
+}
+
+fn is_excluded(path: &Path, excludes: &[String]) -> bool {
+    if excludes.is_empty() {
+        return false;
+    }
+    let path_s = path.to_string_lossy();
+    for ex in excludes {
+        if ex.is_empty() {
+            continue;
+        }
+        // match component or substring
+        if path
+            .components()
+            .any(|c| c.as_os_str().to_string_lossy() == ex.as_str())
+        {
+            return true;
+        }
+        if path_s.contains(ex.as_str()) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_bundle_dir(path: &Path) -> bool {
+    match path.extension().and_then(|s| s.to_str()) {
+        Some(ext) => matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "app" | "bundle" | "framework" | "plugin" | "kext"
+        ),
+        None => false,
+    }
+}
+
+fn is_hidden_name(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|s| s.to_str())
+        .map(|s| s.starts_with('.') && s != "." && s != "..")
+        .unwrap_or(false)
+}
+
+fn timestamps_from_metadata(meta: &fs::Metadata) -> Timestamps {
+    Timestamps {
+        created: meta.created().ok().map(fmt_time),
+        modified: meta.modified().ok().map(fmt_time),
+        accessed: meta.accessed().ok().map(fmt_time),
+    }
+}
+
+fn fmt_time(t: SystemTime) -> String {
+    humantime::format_rfc3339(t).to_string()
+}
+
+#[cfg(unix)]
+fn permissions_string(meta: &fs::Metadata) -> Option<String> {
+    use std::os::unix::fs::PermissionsExt;
+    Some(format!("{:o}", meta.permissions().mode() & 0o7777))
+}
+
+#[cfg(not(unix))]
+fn permissions_string(_meta: &fs::Metadata) -> Option<String> {
+    None
+}
+
+fn is_readable(path: &Path, meta: &fs::Metadata) -> bool {
+    // Best-effort: for files try open; for dirs try read_dir; for symlinks readable if metadata readable.
+    if meta.file_type().is_file() {
+        fs::File::open(path).is_ok()
+    } else if meta.file_type().is_dir() {
+        fs::read_dir(path).is_ok()
+    } else {
+        // symlink/other - metadata access itself succeeded
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn excludes_match_component_or_substring() {
+        assert!(is_excluded(
+            Path::new("/a/b/skipme/c"),
+            &["skipme".to_string()]
+        ));
+        assert!(is_excluded(Path::new("/a/b/foo_bar"), &["foo".to_string()]));
+        assert!(!is_excluded(Path::new("/a/b/c"), &["x".to_string()]));
+    }
+
+    #[test]
+    fn detects_bundle_dirs() {
+        assert!(is_bundle_dir(Path::new("/Applications/Foo.app")));
+        assert!(!is_bundle_dir(Path::new("/Applications/Foo")));
+    }
+}

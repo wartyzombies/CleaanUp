@@ -6,4 +6,5 @@ pub mod errors;
 pub mod model;
 pub mod packages;
 pub mod safety;
+pub mod select;
 pub mod walk;

@@ -133,6 +133,10 @@ pub struct ActionArgs {
     /// Quarantine directory override.
     #[arg(long)]
     pub quarantine_dir: Option<PathBuf>,
+    /// Duplicate keeper(s): 1-based index, finding id, or path (repeatable).
+    /// Required when acting on duplicate sets; never auto-picked.
+    #[arg(long = "keep")]
+    pub keeps: Vec<String>,
 }
 
 #[derive(Debug, Clone, Args, Default)]
@@ -159,6 +163,9 @@ pub struct DeleteArgs {
     /// Confirmation token #2 (exact selected count).
     #[arg(long)]
     pub confirm_count: Option<usize>,
+    /// Duplicate keeper(s): 1-based index, finding id, or path (repeatable).
+    #[arg(long = "keep")]
+    pub keeps: Vec<String>,
 }
 
 #[derive(Debug, Clone, Args, Default)]

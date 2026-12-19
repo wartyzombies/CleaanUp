@@ -155,10 +155,14 @@ fn build_initial_report(
         .count();
     let stale_folders = stale.len() - stale_files;
     let copy_count = findings.len();
+    let dups = detect::detect_duplicates(&inventory, config.include_package_caches);
+    let dup_count = dups.len();
     findings.extend(stale);
+    findings.extend(dups);
     let summary = Summary {
         errors: warnings.len(),
         copy_folders: copy_count,
+        duplicates: dup_count,
         stale_files,
         stale_folders,
         total_findings: findings.len(),

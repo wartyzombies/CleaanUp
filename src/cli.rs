@@ -85,6 +85,18 @@ pub struct ScanArgs {
     #[arg(long)]
     pub follow_symlinks: Option<bool>,
 
+    /// Exclude paths containing this substring/component (repeatable).
+    #[arg(long = "exclude")]
+    pub excludes: Vec<String>,
+
+    /// Max directory depth to descend (0 = only root entries).
+    #[arg(long)]
+    pub max_depth: Option<usize>,
+
+    /// Include hidden dotfiles/directories (default: true).
+    #[arg(long)]
+    pub include_hidden: Option<bool>,
+
     /// Output path for report JSON.
     #[arg(long)]
     pub report_out: Option<PathBuf>,

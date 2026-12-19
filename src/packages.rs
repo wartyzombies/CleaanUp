@@ -45,11 +45,20 @@ impl DetectedRoot {
 ///
 /// Only roots that exist on disk are returned. Home-relative entries use the
 /// current `HOME` env var so tests can point `HOME` at a temp dir.
-pub fn detect_roots(_profile: Profile) -> Vec<DetectedRoot> {
-    let mut roots: Vec<DetectedRoot> = Vec::new();
-
+pub fn detect_roots(profile: Profile) -> Vec<DetectedRoot> {
     let home = env::var("HOME").ok().map(PathBuf::from);
     let user = env::var("USER").unwrap_or_default();
+    detect_roots_with_home(profile, home, user)
+}
+
+/// Like `detect_roots` with an explicit home/user (used by tests to avoid
+/// mutating process-global env vars).
+pub fn detect_roots_with_home(
+    _profile: Profile,
+    home: Option<PathBuf>,
+    user: String,
+) -> Vec<DetectedRoot> {
+    let mut roots: Vec<DetectedRoot> = Vec::new();
 
     let push = |roots: &mut Vec<DetectedRoot>, path: PathBuf, manager: &str, kind: RootKind| {
         if path.as_os_str().is_empty() {
@@ -376,10 +385,6 @@ mod tests {
     use super::*;
     use std::fs;
 
-    fn set_home(dir: &Path) {
-        unsafe { env::set_var("HOME", dir.to_string_lossy().to_string()) };
-    }
-
     fn make_home_layout(dir: &Path) {
         fs::create_dir_all(dir.join(".cargo/bin")).unwrap();
         fs::create_dir_all(dir.join(".cargo/registry")).unwrap();
@@ -409,10 +414,13 @@ mod tests {
     #[test]
     fn detect_roots_only_returns_existing() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        set_home(tmp.path());
         make_home_layout(tmp.path());
 
-        let roots = detect_roots(Profile::MacDefault);
+        let roots = detect_roots_with_home(
+            Profile::MacDefault,
+            Some(tmp.path().to_path_buf()),
+            String::new(),
+        );
         let paths: Vec<String> = roots
             .iter()
             .map(|r| r.path.to_string_lossy().to_string())
@@ -426,10 +434,13 @@ mod tests {
     #[test]
     fn caches_are_report_only() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        set_home(tmp.path());
         make_home_layout(tmp.path());
 
-        let roots = detect_roots(Profile::MacDefault);
+        let roots = detect_roots_with_home(
+            Profile::MacDefault,
+            Some(tmp.path().to_path_buf()),
+            String::new(),
+        );
         let reg = roots
             .iter()
             .find(|r| r.path.ends_with(".cargo/registry"))
@@ -471,9 +482,12 @@ mod tests {
     #[test]
     fn root_source_longest_match_wins() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        set_home(tmp.path());
         make_home_layout(tmp.path());
-        let roots = detect_roots(Profile::MacDefault);
+        let roots = detect_roots_with_home(
+            Profile::MacDefault,
+            Some(tmp.path().to_path_buf()),
+            String::new(),
+        );
 
         let under = tmp.path().join(".cargo/bin/cleaanup");
         assert_eq!(root_source(&roots, &under), Some("cargo"));

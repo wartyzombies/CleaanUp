@@ -202,6 +202,85 @@ pub fn resolve_report_path(explicit: Option<&Path>, report_dir: &Path) -> Result
         })
 }
 
+pub fn recommendation_name(r: &crate::model::Recommendation) -> &'static str {
+    match r {
+        crate::model::Recommendation::ReportOnly => "report_only",
+        crate::model::Recommendation::QuarantineCandidate => "quarantine_candidate",
+        crate::model::Recommendation::ManualReview => "manual_review",
+    }
+}
+
+/// Full CSV export with required columns.
+pub fn format_report_csv(report: &ScanReport) -> String {
+    let mut out = String::from(
+        "id,kind,path,size_bytes,created,modified,accessed,reason,tags,group_id,recommended_action\n",
+    );
+    for f in &report.findings {
+        out.push_str(&format!(
+            "{},{},{},{},{},{},{},{},{},{},{}\n",
+            csv_escape(&f.id),
+            kind_name(&f.kind),
+            csv_escape(&f.path.to_string_lossy()),
+            f.size_bytes.map_or_else(String::new, |s| s.to_string()),
+            csv_escape(f.timestamps.created.as_deref().unwrap_or("")),
+            csv_escape(f.timestamps.modified.as_deref().unwrap_or("")),
+            csv_escape(f.timestamps.accessed.as_deref().unwrap_or("")),
+            csv_escape(&f.reason),
+            csv_escape(&f.tags.join(";")),
+            csv_escape(f.group_id.as_deref().unwrap_or("")),
+            recommendation_name(&f.recommended_action),
+        ));
+    }
+    out
+}
+
+/// Human-readable TXT export: summary header plus the findings table.
+pub fn format_report_txt(report: &ScanReport) -> String {
+    let mut out = format!(
+        "CleaanUp report {}\nGenerated: {}\nFindings: {} (duplicates {}, copy-folders {}, stale-files {}, stale-folders {})\n\n",
+        report.tool_version,
+        report.generated_at,
+        report.summary.total_findings,
+        report.summary.duplicates,
+        report.summary.copy_folders,
+        report.summary.stale_files,
+        report.summary.stale_folders,
+    );
+    let refs: Vec<&Finding> = report.findings.iter().collect();
+    out.push_str(&format_table(&refs));
+    out
+}
+
+/// Export JSON + CSV + TXT into `to_dir` (created if needed).
+/// The source report file is never mutated. Returns written paths.
+pub fn export_report(
+    report: &ScanReport,
+    source: Option<&Path>,
+    to_dir: &Path,
+) -> Result<Vec<PathBuf>> {
+    fs::create_dir_all(to_dir)
+        .with_context(|| format!("failed to create export dir {}", to_dir.display()))?;
+    let json_path = to_dir.join("report.json");
+    match source {
+        Some(src) if src.exists() => {
+            fs::copy(src, &json_path)
+                .with_context(|| format!("failed to copy report to {}", json_path.display()))?;
+        }
+        _ => {
+            let json = serde_json::to_string_pretty(report)?;
+            fs::write(&json_path, json.as_bytes())
+                .with_context(|| format!("failed to write {}", json_path.display()))?;
+        }
+    }
+    let csv_path = to_dir.join("findings.csv");
+    fs::write(&csv_path, format_report_csv(report).as_bytes())
+        .with_context(|| format!("failed to write {}", csv_path.display()))?;
+    let txt_path = to_dir.join("report.txt");
+    fs::write(&txt_path, format_report_txt(report).as_bytes())
+        .with_context(|| format!("failed to write {}", txt_path.display()))?;
+    Ok(vec![json_path, csv_path, txt_path])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

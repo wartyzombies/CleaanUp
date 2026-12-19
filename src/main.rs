@@ -91,8 +91,21 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             }
             Ok(())
         }
-        Command::Export(_) => {
-            Err(AppError::usage("`export` is not implemented yet (planned in M4-2)").into())
+        Command::Export(args) => {
+            let Some(to) = &args.to else {
+                return Err(AppError::usage("export requires --to <DIR>").into());
+            };
+            let cfg = Config::load(cli.config.as_deref())?;
+            let dir = args.report_dir.clone().unwrap_or(cfg.report_dir.clone());
+            let path = report::resolve_report_path(args.report.as_deref(), &dir)
+                .map_err(|e| AppError::usage(e.to_string()))?;
+            let loaded = report::load_report(&path).map_err(|e| AppError::usage(e.to_string()))?;
+            let written = report::export_report(&loaded, Some(&path), to)
+                .map_err(|e| AppError::usage(format!("{e:#}")))?;
+            for w in written {
+                println!("{}", w.display());
+            }
+            Ok(())
         }
         Command::Quarantine(args) => {
             if args.keeps.is_empty() {

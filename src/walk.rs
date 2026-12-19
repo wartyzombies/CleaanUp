@@ -15,8 +15,17 @@ pub fn walk_inventory(
     config: &Config,
     detected_roots: &[DetectedRoot],
 ) -> Result<(Vec<InventoryRecord>, Vec<ScanWarning>)> {
+    walk_inventory_with_progress(config, detected_roots, false)
+}
+
+pub fn walk_inventory_with_progress(
+    config: &Config,
+    detected_roots: &[DetectedRoot],
+    show_progress: bool,
+) -> Result<(Vec<InventoryRecord>, Vec<ScanWarning>)> {
     let mut records = Vec::new();
     let mut warnings = Vec::new();
+    let mut seen: usize = 0;
 
     // Explicit roots win. With none configured, walk detected bin/app roots;
     // caches are walked only with --include-package-caches (report-only by
@@ -94,6 +103,13 @@ pub fn walk_inventory(
                 }
             };
 
+            seen += 1;
+            if show_progress && seen.is_multiple_of(1000) {
+                eprintln!(
+                    "progress: scanned {seen} entries ({} warnings)",
+                    warnings.len()
+                );
+            }
             let path = entry.path().to_path_buf();
             let normalized = safety::normalize_path(&path);
 

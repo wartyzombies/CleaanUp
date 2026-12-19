@@ -380,7 +380,7 @@ fn run_scan(cli: &Cli, args: &ScanArgs) -> anyhow::Result<()> {
     validate_config(&merged)?;
 
     let detected = packages::detect_roots(merged.profile);
-    let report = build_initial_report(&merged, &detected, cli.dry_run)?;
+    let report = build_initial_report(&merged, &detected, cli.dry_run, cli.verbose)?;
 
     // Report-only: no filesystem mutation. Print canonical JSON to stdout.
     let json = serde_json::to_string_pretty(&report)?;
@@ -400,6 +400,14 @@ fn run_scan(cli: &Cli, args: &ScanArgs) -> anyhow::Result<()> {
     );
     let _ = json;
 
+    if !report.warnings.is_empty() {
+        return Err(AppError::partial(format!(
+            "partial scan: {} warning(s); report written to {}",
+            report.warnings.len(),
+            written.display()
+        ))
+        .into());
+    }
     Ok(())
 }
 
@@ -407,9 +415,10 @@ fn build_initial_report(
     config: &Config,
     detected: &[packages::DetectedRoot],
     dry_run: bool,
+    verbose: bool,
 ) -> anyhow::Result<ScanReport> {
     let roots = resolve_roots(config, detected);
-    let (inventory, warnings) = walk::walk_inventory(config, detected)?;
+    let (inventory, warnings) = walk::walk_inventory_with_progress(config, detected, verbose)?;
     let mut findings = detect::detect_copy_folders(&inventory);
     let stale = detect::detect_stale(
         &inventory,

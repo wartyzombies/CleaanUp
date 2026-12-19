@@ -39,6 +39,13 @@ impl AppError {
         }
     }
 
+    pub fn partial(msg: impl Into<String>) -> Self {
+        Self {
+            kind: ExitKind::Partial,
+            message: msg.into(),
+        }
+    }
+
     pub fn refused(msg: impl Into<String>) -> Self {
         Self {
             kind: ExitKind::Refused,

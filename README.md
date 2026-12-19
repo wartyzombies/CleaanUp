@@ -1,22 +1,165 @@
 # CleaanUp
 
-macOS terminal cleanup scanner (Rust). **Planning/scaffold stage (M0-1).**
+A macOS terminal cleanup scanner written in Rust. CleaanUp finds duplicate
+files, Finder-style ` copy` folders, stale files/folders, and terminal apps,
+then lets you review a report before doing anything irreversible.
 
-## Safety model (intended)
-- Default is report-only (no filesystem mutation).
-- Dry-run/quarantine is reversible (moves to `~/.cleaanup/quarantine/<run-id>/` with manifest). Nothing permanent in dry-run.
-- Permanent delete requires TWO confirmations and fingerprint revalidation.
+**Default is report-only.** Scanning never mutates the filesystem. Moving
+things requires an explicit `quarantine` command (reversible), and permanent
+deletion requires **two confirmations** plus fingerprint revalidation.
 
-## Current status
-This repository currently contains the M0-1 CLI/config/report scaffold. Core scanning and actions are implemented in subsequent milestones.
+## Safety model
 
-## Usage (scaffold)
+- `scan` is report-only: it walks, hashes, and writes a JSON report. Nothing
+  is moved or deleted.
+- Protected paths are refused by default: `/System`, `/bin`, `/sbin`, `/usr`
+  (except selected `/usr/local/{bin,sbin,Cellar,Caskroom,Homebrew,opt}`),
+  `/private/var/db`, `/dev`, the empty path, `/` itself, and the quarantine
+  root.
+- `quarantine` moves selected findings to `~/.cleaanup/quarantine/<run-id>/`
+  (preserving structure) with a `manifest.json` and audit-log entries.
+  `--dry-run` prints the plan and changes nothing. Cross-volume moves are
+  refused by default (`--allow-cross-volume` opts in).
+- `restore` puts quarantined items back from the manifest. Destination
+  conflicts refuse by default; `--force` overwrites explicitly.
+- `delete` is permanent and requires **both** confirmations:
+  `--confirm-delete=DELETE` **and** `--confirm-count=<exact count>`
+  (or interactive typed `DELETE` + typed count). There is no `--yes` bypass.
+  Fingerprints (size/mtime/inode/device when recorded) are revalidated first;
+  mismatches abort that item.
+- Duplicate keepers are **never auto-picked**. Acting on a duplicate set
+  requires `--keep <path|index|id>`; otherwise the command refuses.
+- Package-manager caches/registries are `cache-report-only` by default and
+  are excluded from actionable stale/quarantine/delete sets unless a scan was
+  run with `--include-package-caches`.
+- Exit codes: `0` success, `2` usage/config error, `3` partial scan (report
+  produced, warnings recorded), `4` destructive action refused/failed safely.
+
+## Install / build
+
+Requires a stable Rust toolchain (see `rust-toolchain.toml`).
+
 ```sh
-cargo run -- --help
-cargo run -- scan --dry-run
+cargo build --release
+# binary: target/release/cleaanup
+cp target/release/cleaanup ~/.local/bin/
 ```
 
-## Config
-Default config precedence: built-in defaults < config file < CLI flags.
+Quality gates (run before submitting changes):
 
-See `/Users/jon/.opencode/plan/CleanUp-Test.md` for the full plan and confirmed decisions.
+```sh
+cargo fmt --all -- --check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo check
+cargo test --all-targets
+cargo test --doc
+cargo doc --no-deps
+```
+
+## Usage
+
+```sh
+# Scan (report-only). Writes ~/.cleaanup/reports/<timestamp>.json,
+# prints the JSON report to stdout and a human summary to stderr.
+cleaanup scan
+cleaanup scan --root ~/Downloads --stale-days 90 --dry-run
+cleaanup scan --stale 180d            # duration form also works
+cleaanup scan --verbose               # progress on long scans
+
+# Detected roots (package managers, bins, caches, apps)
+cleaanup roots
+
+# List/filter the latest report
+cleaanup list
+cleaanup list --kind duplicate_file
+cleaanup list --format json --tag stale
+cleaanup list --report ~/.cleaanup/reports/<file>.json --older-than-days 180
+
+# Export latest report to a folder (report.json, findings.csv, report.txt)
+cleaanup export --to ~/Desktop/cleaanup-export
+
+# Quarantine selected findings (reversible; --dry-run simulates)
+cleaanup quarantine --dry-run --id stale-3
+cleaanup quarantine --id stale-3 --id copy-1
+cleaanup quarantine --id dup-2 --keep 1      # keep option 1, quarantine the rest
+
+# Restore from a quarantine run
+cleaanup restore --manifest <run-id>          # or path to manifest.json / run dir
+cleaanup restore --manifest <run-id> --force  # overwrite conflicts explicitly
+
+# Permanently delete (two confirmations required)
+cleaanup delete --id stale-3 --confirm-delete=DELETE --confirm-count=1
+```
+
+Duplicate sets are presented with numbered options (`1)`, `2)`, …) plus
+`K) keep all / skip` and `Q) quit` in interactive flows; non-interactive runs
+must pass `--keep`.
+
+## What gets scanned
+
+Default scope (`--profile mac-default`): home-based package roots plus
+`/Applications` and `~/Applications`, specifically:
+
+- Homebrew (`/opt/homebrew`, `/usr/local` bins/Cellar/Caskroom), MacPorts,
+  Nix, Cargo/rustup, pip/pipx, npm, pnpm, yarn, bun, deno, go, gem,
+  asdf/mise, conda/mamba, sdkman, composer, system/user bins, and apps.
+- Bins are reportable; caches/registries/stores are `cache-report-only`.
+- A *terminal app* is any regular executable file in a bin directory.
+- `--profile home` scans home only; `--profile full-disk` is opt-in.
+
+Detectors:
+
+- **Duplicates:** group by size (>0) → first-8KiB prefilter → streaming
+  SHA-256 (64 KiB chunks) → group by hash. Pure hardlink groups (single
+  inode) are not reported as deletable duplicates. Symlinks are not followed
+  by default.
+- **Copy folders:** directories ending in ` copy` / ` copy N`
+  (case-insensitive; `copycat` does not match), with the likely original
+  sibling named when present.
+- **Stale files/folders:** older than `--stale-days` (default 180) by
+  `--stale-mode` (default `mtime`; also `atime`, `created`, `auto` =
+  mtime→created→atime). Folder staleness uses the folder's own timestamp.
+  Exactly-at-threshold counts as stale. All timestamps are recorded.
+
+## Config
+
+Precedence: built-in defaults < TOML config file (`--config <path>`) < CLI
+flags. Example:
+
+```toml
+profile = "mac-default"
+stale_days = 180
+stale_mode = "mtime"
+stale_folder_mode = "self"
+quarantine_dir = "~/.cleaanup/quarantine"
+include_package_caches = false
+follow_symlinks = false
+excludes = ["some/path/substring"]
+include_hidden = true
+report_dir = "~/.cleaanup/reports"
+```
+
+State lives under `~/.cleaanup/`: `reports/` (timestamped JSON reports),
+`quarantine/<run-id>/` (moved items + `manifest.json`), and
+`audit.log.jsonl` (append-only log of quarantine/restore/delete actions).
+
+## macOS permissions
+
+Scanning protected locations (e.g. other apps' containers, Mail, Messages,
+Full Disk Access-protected folders) may fail with permission errors; those
+entries are recorded as warnings and the scan continues (exit code `3`).
+For a complete inventory, grant your terminal (e.g. Terminal.app / iTerm2)
+**Full Disk Access** in System Settings → Privacy & Security, then re-run.
+CleaanUp never prompts for elevation and never uses `sudo`.
+
+## Performance notes
+
+- Hashing is streaming; files are never loaded whole into memory.
+- Duplicate detection is size-first, so only same-size files are hashed
+  (after an 8 KiB prefilter pass).
+- Default scans walk bin/app roots; cache roots are skipped unless
+  `--include-package-caches` is set (they may be very large).
+- `--verbose` prints progress every 1,000 entries on long scans.
+
+See `docs/SMOKE.md` for the manual macOS smoke checklist and
+`CHANGELOG.md` for release notes.

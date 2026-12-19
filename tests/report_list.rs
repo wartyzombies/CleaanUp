@@ -93,3 +93,22 @@ fn list_latest_from_report_dir() {
         .success()
         .stdout(predicate::str::contains("\"findings\"").or(predicate::str::contains("dup1")));
 }
+
+#[test]
+fn missing_root_is_partial_exit_3_with_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("does-not-exist");
+    let reports = dir.path().join("reports");
+    let mut cmd = Command::cargo_bin("cleaanup").expect("bin");
+    cmd.args([
+        "scan",
+        "--root",
+        missing.to_str().unwrap(),
+        "--report-dir",
+        reports.to_str().unwrap(),
+    ])
+    .assert()
+    .code(3);
+    let written: Vec<_> = fs::read_dir(&reports).unwrap().flatten().collect();
+    assert_eq!(written.len(), 1, "report still written on partial scan");
+}

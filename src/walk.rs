@@ -7,13 +7,42 @@ use walkdir::WalkDir;
 
 use crate::config::Config;
 use crate::model::{InventoryRecord, ScanWarning, Timestamps};
+use crate::packages;
+use crate::packages::{DetectedRoot, RootKind};
 use crate::safety;
 
-pub fn walk_inventory(config: &Config) -> Result<(Vec<InventoryRecord>, Vec<ScanWarning>)> {
+pub fn walk_inventory(
+    config: &Config,
+    detected_roots: &[DetectedRoot],
+) -> Result<(Vec<InventoryRecord>, Vec<ScanWarning>)> {
     let mut records = Vec::new();
     let mut warnings = Vec::new();
 
-    for root in &config.roots {
+    // Explicit roots win. With none configured, walk detected bin/app roots;
+    // caches are walked only with --include-package-caches (report-only by
+    // default, and often huge), system bins are protected and skipped.
+    let mut all_roots: Vec<(std::path::PathBuf, Option<usize>)> = Vec::new();
+    if config.roots.is_empty() {
+        for dr in detected_roots {
+            match dr.kind {
+                RootKind::Bin => all_roots.push((dr.path.clone(), config.max_depth)),
+                RootKind::App => {
+                    let d = config.max_depth.map_or(1, |m| m.min(1));
+                    all_roots.push((dr.path.clone(), Some(d)));
+                }
+                RootKind::Cache if config.include_package_caches => {
+                    all_roots.push((dr.path.clone(), config.max_depth));
+                }
+                _ => {}
+            }
+        }
+    } else {
+        for r in &config.roots {
+            all_roots.push((r.clone(), config.max_depth));
+        }
+    }
+
+    for (root, max_depth) in &all_roots {
         let root_norm = safety::normalize_path(root);
         if let Some(reason) = safety::deny_reason(&root_norm, &config.quarantine_dir) {
             warnings.push(ScanWarning {
@@ -31,9 +60,8 @@ pub fn walk_inventory(config: &Config) -> Result<(Vec<InventoryRecord>, Vec<Scan
         }
 
         let mut walker = WalkDir::new(&root_norm).follow_links(config.follow_symlinks);
-        if let Some(max_depth) = config.max_depth {
-            // walkdir max_depth is number of dirs below root; 0 means only root
-            walker = walker.max_depth(max_depth);
+        if let Some(max_depth) = max_depth {
+            walker = walker.max_depth(*max_depth);
         }
 
         let iter = walker.into_iter();
@@ -130,6 +158,19 @@ pub fn walk_inventory(config: &Config) -> Result<(Vec<InventoryRecord>, Vec<Scan
             }
             if is_hidden_name(&normalized) {
                 tags.push("hidden".to_string());
+            }
+
+            // Tag with package-manager source and terminal-app classification.
+            if let Some(manager) = packages::root_source(detected_roots, &normalized) {
+                tags.push(format!("package-manager:{}", manager));
+            }
+            if let Some(kind) = packages::root_kind(detected_roots, &normalized)
+                && kind.is_report_only()
+            {
+                tags.push("cache-report-only".to_string());
+            }
+            if packages::is_terminal_app_candidate(&normalized, &meta) {
+                tags.push("terminal-app".to_string());
             }
 
             records.push(InventoryRecord {

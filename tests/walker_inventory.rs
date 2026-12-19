@@ -23,7 +23,7 @@ fn walks_fixture_tree_with_symlink_and_hidden() {
         ..Config::default()
     };
 
-    let (records, warnings) = walk_inventory(&cfg).expect("walk");
+    let (records, warnings) = walk_inventory(&cfg, &[]).expect("walk");
     assert!(warnings.is_empty(), "warnings: {warnings:?}");
 
     let paths: Vec<String> = records
@@ -69,7 +69,7 @@ fn excludes_and_denylisted_are_skipped() {
         ..Config::default()
     };
 
-    let (records, warnings) = walk_inventory(&cfg).expect("walk");
+    let (records, warnings) = walk_inventory(&cfg, &[]).expect("walk");
     assert!(warnings.is_empty(), "warnings: {warnings:?}");
     assert!(records.iter().any(|r| r.path.ends_with("keep/a.txt")));
     assert!(
@@ -95,7 +95,7 @@ fn permission_denied_is_warning_not_crash() {
             ..Config::default()
         };
 
-        let (records, warnings) = walk_inventory(&cfg).expect("walk");
+        let (records, warnings) = walk_inventory(&cfg, &[]).expect("walk");
         // restore so tempdir cleanup works
         fs::set_permissions(&blocked, fs::Permissions::from_mode(0o755)).unwrap();
 
@@ -118,7 +118,7 @@ fn denylisted_root_is_reported_not_scanned() {
         ..Config::default()
     };
 
-    let (records, warnings) = walk_inventory(&cfg).expect("walk");
+    let (records, warnings) = walk_inventory(&cfg, &[]).expect("walk");
     assert!(records.is_empty());
     assert!(
         warnings
@@ -136,7 +136,7 @@ fn records_timestamps_for_files() {
         roots: vec![root.to_path_buf()],
         ..Config::default()
     };
-    let (records, _warnings) = walk_inventory(&cfg).expect("walk");
+    let (records, _warnings) = walk_inventory(&cfg, &[]).expect("walk");
     let file = records
         .iter()
         .find(|r| r.path.ends_with("a.txt"))

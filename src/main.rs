@@ -111,8 +111,34 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Quarantine(args) => run_quarantine(&cli, &args),
-        Command::Restore(_) => {
-            Err(AppError::usage("`restore` is not implemented yet (planned in M5-2)").into())
+        Command::Restore(args) => {
+            let cfg = Config::load(cli.config.as_deref())?;
+            let qdir = args
+                .quarantine_dir
+                .clone()
+                .unwrap_or_else(|| cfg.quarantine_dir.clone());
+            let manifest_path = quarantine::resolve_manifest_path(args.manifest.as_deref(), &qdir)
+                .map_err(|e| AppError::usage(e.to_string()))?;
+            let manifest = quarantine::load_manifest(&manifest_path)
+                .map_err(|e| AppError::usage(e.to_string()))?;
+            let audit_path = AuditLog::default_path();
+            let restored = quarantine::restore_manifest(
+                &manifest,
+                args.force,
+                cli.dry_run,
+                Some(&audit_path),
+                &args.ids,
+            )
+            .map_err(|e| AppError::refused(format!("{e}")))?;
+            if cli.dry_run {
+                println!("dry-run: would restore {} item(s):", restored.len());
+            } else {
+                println!("restored {} item(s):", restored.len());
+            }
+            for e in &restored {
+                println!("{} -> {}", e.quarantined.display(), e.original.display());
+            }
+            Ok(())
         }
         Command::Delete(args) => {
             if args.keeps.is_empty() {

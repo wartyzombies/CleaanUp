@@ -1,6 +1,7 @@
 pub mod audit;
 pub mod cli;
 pub mod config;
+pub mod detect;
 pub mod errors;
 pub mod model;
 pub mod packages;

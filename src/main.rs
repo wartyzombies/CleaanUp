@@ -3,6 +3,7 @@ use std::process::ExitCode;
 use clap::Parser;
 use cleaanup::cli::{Cli, Command, ScanArgs};
 use cleaanup::config::Config;
+use cleaanup::detect;
 use cleaanup::errors::{AppError, ExitKind};
 use cleaanup::model::{HostInfo, SCHEMA_VERSION, ScanReport, ScannedRoot, Summary};
 use cleaanup::packages;
@@ -140,8 +141,11 @@ fn build_initial_report(
 ) -> anyhow::Result<ScanReport> {
     let roots = resolve_roots(config, detected);
     let (inventory, warnings) = walk::walk_inventory(config, detected)?;
+    let findings = detect::detect_copy_folders(&inventory);
     let summary = Summary {
         errors: warnings.len(),
+        copy_folders: findings.len(),
+        total_findings: findings.len(),
         ..Summary::default()
     };
 
@@ -153,7 +157,7 @@ fn build_initial_report(
         config: config.snapshot(dry_run),
         roots,
         summary,
-        findings: Vec::new(),
+        findings,
         inventory,
         warnings,
     })

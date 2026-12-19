@@ -5,6 +5,7 @@ pub mod detect;
 pub mod errors;
 pub mod model;
 pub mod packages;
+pub mod report;
 pub mod safety;
 pub mod select;
 pub mod walk;

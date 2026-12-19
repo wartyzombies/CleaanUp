@@ -37,6 +37,7 @@ pub struct ScanConfigSnapshot {
     pub quarantine_dir: PathBuf,
     pub include_package_caches: bool,
     pub follow_symlinks: bool,
+    pub report_dir: PathBuf,
     pub dry_run: bool,
 }
 
@@ -151,6 +152,7 @@ mod tests {
                 quarantine_dir: PathBuf::from("/Users/example/.cleaanup/quarantine"),
                 include_package_caches: false,
                 follow_symlinks: false,
+                report_dir: PathBuf::from("/Users/example/.cleaanup/reports"),
                 dry_run: true,
             },
             roots: vec![ScannedRoot {

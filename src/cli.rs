@@ -100,16 +100,41 @@ pub struct ScanArgs {
     /// Output path for report JSON.
     #[arg(long)]
     pub report_out: Option<PathBuf>,
+
+    /// Directory for timestamped reports (default ~/.cleaanup/reports).
+    #[arg(long)]
+    pub report_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Args, Default)]
 pub struct ListArgs {
-    /// Report to read (defaults to latest).
+    /// Report to read (defaults to latest in --report-dir).
     #[arg(long)]
     pub report: Option<PathBuf>,
     /// Output format.
     #[arg(long, value_enum, default_value = "table")]
     pub format: OutputFormat,
+    /// Filter by finding kind (duplicate_file|copy_folder|stale_file|stale_folder|terminal_app).
+    #[arg(long)]
+    pub kind: Option<String>,
+    /// Filter by tag.
+    #[arg(long)]
+    pub tag: Option<String>,
+    /// Filter to paths under this root.
+    #[arg(long)]
+    pub root: Option<PathBuf>,
+    /// Filter to paths/reasons containing this text (case-insensitive).
+    #[arg(long)]
+    pub contains: Option<String>,
+    /// Filter to findings at least this many bytes.
+    #[arg(long)]
+    pub min_size: Option<u64>,
+    /// Filter to findings modified at least this many days before the report.
+    #[arg(long)]
+    pub older_than_days: Option<u64>,
+    /// Directory holding timestamped reports.
+    #[arg(long)]
+    pub report_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Args, Default)]

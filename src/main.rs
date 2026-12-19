@@ -1,12 +1,14 @@
 use std::process::ExitCode;
 
 use clap::Parser;
+use cleaanup::cli::OutputFormat;
 use cleaanup::cli::{Cli, Command, ScanArgs};
 use cleaanup::config::Config;
 use cleaanup::detect;
 use cleaanup::errors::{AppError, ExitKind};
 use cleaanup::model::{HostInfo, SCHEMA_VERSION, ScanReport, ScannedRoot, Summary};
 use cleaanup::packages;
+use cleaanup::report;
 use cleaanup::safety;
 use cleaanup::walk;
 
@@ -66,8 +68,28 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             print_roots(&merged, &detected);
             Ok(())
         }
-        Command::List(_) => {
-            Err(AppError::usage("`list` is not implemented yet (planned in M4-1)").into())
+        Command::List(args) => {
+            let cfg = Config::load(cli.config.as_deref())?;
+            let dir = args.report_dir.clone().unwrap_or(cfg.report_dir.clone());
+            let path = report::resolve_report_path(args.report.as_deref(), &dir)
+                .map_err(|e| AppError::usage(e.to_string()))?;
+            let loaded = report::load_report(&path).map_err(|e| AppError::usage(e.to_string()))?;
+            let filters = report::ListFilters {
+                kind: args.kind.clone(),
+                tag: args.tag.clone(),
+                root: args.root.clone(),
+                contains: args.contains.clone(),
+                min_size: args.min_size,
+                older_than_days: args.older_than_days,
+            };
+            let filtered =
+                report::filter_findings(&loaded.findings, &loaded.generated_at, &filters);
+            match args.format {
+                OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&filtered)?),
+                OutputFormat::Csv => print!("{}", report::format_csv(&filtered)),
+                OutputFormat::Table => print!("{}", report::format_table(&filtered)),
+            }
+            Ok(())
         }
         Command::Export(_) => {
             Err(AppError::usage("`export` is not implemented yet (planned in M4-2)").into())
@@ -136,16 +158,19 @@ fn run_scan(cli: &Cli, args: &ScanArgs) -> anyhow::Result<()> {
     let json = serde_json::to_string_pretty(&report)?;
     println!("{json}");
 
-    if let Some(path) = &args.report_out {
-        let out = safety::normalize_path(path);
-        if let Some(parent) = out.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&out, json.as_bytes())?;
-        eprintln!("report written to {}", out.display());
-    }
+    let written =
+        report::write_report_file(&report, &merged.report_dir, args.report_out.as_deref())?;
+    eprintln!("report written to {}", written.display());
+    eprintln!(
+        "findings: {} (duplicates {}, copy-folders {}, stale-files {}, stale-folders {}, warnings {})",
+        report.summary.total_findings,
+        report.summary.duplicates,
+        report.summary.copy_folders,
+        report.summary.stale_files,
+        report.summary.stale_folders,
+        report.warnings.len()
+    );
+    let _ = json;
 
     Ok(())
 }

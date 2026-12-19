@@ -1,0 +1,218 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+
+use crate::model::{Finding, FindingKind, ScanReport};
+
+pub fn kind_name(kind: &FindingKind) -> &'static str {
+    match kind {
+        FindingKind::DuplicateFile => "duplicate_file",
+        FindingKind::CopyFolder => "copy_folder",
+        FindingKind::StaleFile => "stale_file",
+        FindingKind::StaleFolder => "stale_folder",
+        FindingKind::TerminalApp => "terminal_app",
+    }
+}
+
+/// `<generated_at sanitized>.json` under `report_dir` (or explicit path).
+pub fn report_path(report: &ScanReport, report_dir: &Path, explicit: Option<&Path>) -> PathBuf {
+    if let Some(p) = explicit {
+        return p.to_path_buf();
+    }
+    let name = report.generated_at.replace(':', "-");
+    report_dir.join(format!("{name}.json"))
+}
+
+pub fn write_report_file(
+    report: &ScanReport,
+    report_dir: &Path,
+    explicit: Option<&Path>,
+) -> Result<PathBuf> {
+    let dest = report_path(report, report_dir, explicit);
+    if let Some(parent) = dest.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create report dir {}", parent.display()))?;
+    }
+    let json = serde_json::to_string_pretty(report)?;
+    fs::write(&dest, json.as_bytes())
+        .with_context(|| format!("failed to write report {}", dest.display()))?;
+    Ok(dest)
+}
+
+pub fn load_report(path: &Path) -> Result<ScanReport> {
+    let text = fs::read_to_string(path)
+        .with_context(|| format!("failed to read report {}", path.display()))?;
+    serde_json::from_str(&text)
+        .with_context(|| format!("failed to parse report {}", path.display()))
+}
+
+/// Newest `*.json` in `dir` by modified time (name tiebreak), if any.
+pub fn latest_report(dir: &Path) -> Option<PathBuf> {
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    entries.sort_by(|a, b| {
+        let ma = fs::metadata(a).and_then(|m| m.modified()).ok();
+        let mb = fs::metadata(b).and_then(|m| m.modified()).ok();
+        mb.cmp(&ma).then_with(|| b.cmp(a))
+    });
+    entries.into_iter().next()
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ListFilters {
+    pub kind: Option<String>,
+    pub tag: Option<String>,
+    pub root: Option<PathBuf>,
+    pub contains: Option<String>,
+    pub min_size: Option<u64>,
+    pub older_than_days: Option<u64>,
+}
+
+pub fn filter_findings<'a>(
+    findings: &'a [Finding],
+    generated_at: &str,
+    filters: &ListFilters,
+) -> Vec<&'a Finding> {
+    let generated = humantime::parse_rfc3339(generated_at).ok();
+    findings
+        .iter()
+        .filter(|f| {
+            if let Some(k) = &filters.kind
+                && !kind_name(&f.kind).eq_ignore_ascii_case(k)
+            {
+                return false;
+            }
+            if let Some(t) = &filters.tag
+                && !f.tags.iter().any(|x| x.eq_ignore_ascii_case(t))
+            {
+                return false;
+            }
+            if let Some(r) = &filters.root
+                && !f.path.starts_with(r)
+            {
+                return false;
+            }
+            if let Some(c) = &filters.contains {
+                let needle = c.to_lowercase();
+                if !f.path.to_string_lossy().to_lowercase().contains(&needle)
+                    && !f.reason.to_lowercase().contains(&needle)
+                {
+                    return false;
+                }
+            }
+            if let Some(min) = filters.min_size
+                && f.size_bytes.is_none_or(|s| s < min)
+            {
+                return false;
+            }
+            if let Some(days) = filters.older_than_days {
+                let Some(generated_at_time) = generated else {
+                    return false;
+                };
+                let Some(modified) = f
+                    .timestamps
+                    .modified
+                    .as_deref()
+                    .and_then(|s| humantime::parse_rfc3339(s).ok())
+                else {
+                    return false;
+                };
+                let age_ok = generated_at_time
+                    .duration_since(modified)
+                    .is_ok_and(|d| d.as_secs() >= days.saturating_mul(86_400));
+                if !age_ok {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect()
+}
+
+pub fn format_table(findings: &[&Finding]) -> String {
+    let mut out = String::from("ID\tKIND\tPATH\tSIZE\tMODIFIED\tREASON\tTAGS\n");
+    for f in findings {
+        out.push_str(&format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            f.id,
+            kind_name(&f.kind),
+            f.path.display(),
+            f.size_bytes.map_or_else(|| "?".into(), |s| s.to_string()),
+            f.timestamps.modified.as_deref().unwrap_or("-"),
+            f.reason,
+            f.tags.join(",")
+        ));
+    }
+    out
+}
+
+fn csv_escape(s: &str) -> String {
+    if s.contains([',', '"', '\n']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+pub fn format_csv(findings: &[&Finding]) -> String {
+    let mut out = String::from("id,kind,path,size_bytes,modified,reason,tags\n");
+    for f in findings {
+        out.push_str(&format!(
+            "{},{},{},{},{},{},{}\n",
+            csv_escape(&f.id),
+            kind_name(&f.kind),
+            csv_escape(&f.path.to_string_lossy()),
+            f.size_bytes.map_or_else(String::new, |s| s.to_string()),
+            csv_escape(f.timestamps.modified.as_deref().unwrap_or("")),
+            csv_escape(&f.reason),
+            csv_escape(&f.tags.join(","))
+        ));
+    }
+    out
+}
+
+/// Resolve report path: explicit, else latest in `report_dir`.
+pub fn resolve_report_path(explicit: Option<&Path>, report_dir: &Path) -> Result<PathBuf> {
+    if let Some(p) = explicit {
+        return Ok(p.to_path_buf());
+    }
+    latest_report(report_dir)
+        .with_context(|| {
+            format!(
+                "no report found in {}; run `cleaanup scan` first",
+                report_dir.display()
+            )
+        })
+        .map_err(|e| {
+            let _ = &e;
+            anyhow::anyhow!(e)
+        })
+        .and_then(|p| {
+            if p.as_os_str().is_empty() {
+                bail!("empty report path");
+            }
+            Ok(p)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn latest_picks_newest() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a.json"), "{}").unwrap();
+        fs::write(dir.path().join("b.json"), "{}").unwrap();
+        fs::write(dir.path().join("c.txt"), "{}").unwrap();
+        let latest = latest_report(dir.path()).unwrap();
+        assert!(latest.extension().is_some_and(|x| x == "json"));
+    }
+}

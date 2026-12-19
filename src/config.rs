@@ -24,6 +24,8 @@ pub struct Config {
     pub max_depth: Option<usize>,
     /// Include hidden files/dirs (dotfiles). Default true for scan completeness.
     pub include_hidden: bool,
+    /// Directory for timestamped scan reports (default ~/.cleaanup/reports).
+    pub report_dir: PathBuf,
 }
 
 impl Default for Config {
@@ -40,6 +42,7 @@ impl Default for Config {
             excludes: Vec::new(),
             max_depth: None,
             include_hidden: true,
+            report_dir: default_report_dir(),
         }
     }
 }
@@ -96,6 +99,9 @@ impl Config {
         if let Some(v) = args.include_hidden {
             self.include_hidden = v;
         }
+        if let Some(dir) = &args.report_dir {
+            self.report_dir = dir.clone();
+        }
         Ok(self)
     }
 
@@ -109,9 +115,17 @@ impl Config {
             quarantine_dir: self.quarantine_dir.clone(),
             include_package_caches: self.include_package_caches,
             follow_symlinks: self.follow_symlinks,
+            report_dir: self.report_dir.clone(),
             dry_run,
         }
     }
+}
+
+fn default_report_dir() -> PathBuf {
+    if let Some(home) = std::env::var_os("HOME") {
+        return PathBuf::from(home).join(".cleaanup").join("reports");
+    }
+    PathBuf::from(".cleaanup/reports")
 }
 
 fn default_quarantine_dir() -> PathBuf {

@@ -5,6 +5,7 @@ use cleaanup::cli::{Cli, Command, ScanArgs};
 use cleaanup::config::Config;
 use cleaanup::errors::{AppError, ExitKind};
 use cleaanup::model::{HostInfo, SCHEMA_VERSION, ScanReport, ScannedRoot, Summary};
+use cleaanup::packages;
 use cleaanup::safety;
 use cleaanup::walk;
 
@@ -60,7 +61,8 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             };
             let merged = cfg.merged_with_scan_args(&scan_args)?;
             validate_config(&merged)?;
-            print_roots(&merged);
+            let detected = packages::detect_roots(merged.profile);
+            print_roots(&merged, &detected);
             Ok(())
         }
         Command::List(_) => {
@@ -110,7 +112,8 @@ fn run_scan(cli: &Cli, args: &ScanArgs) -> anyhow::Result<()> {
     let merged = cfg.merged_with_scan_args(args)?;
     validate_config(&merged)?;
 
-    let report = build_initial_report(&merged, cli.dry_run)?;
+    let detected = packages::detect_roots(merged.profile);
+    let report = build_initial_report(&merged, &detected, cli.dry_run)?;
 
     // Report-only: no filesystem mutation. Print canonical JSON to stdout.
     let json = serde_json::to_string_pretty(&report)?;
@@ -130,9 +133,13 @@ fn run_scan(cli: &Cli, args: &ScanArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn build_initial_report(config: &Config, dry_run: bool) -> anyhow::Result<ScanReport> {
-    let roots = resolve_roots(config);
-    let (inventory, warnings) = walk::walk_inventory(config)?;
+fn build_initial_report(
+    config: &Config,
+    detected: &[packages::DetectedRoot],
+    dry_run: bool,
+) -> anyhow::Result<ScanReport> {
+    let roots = resolve_roots(config, detected);
+    let (inventory, warnings) = walk::walk_inventory(config, detected)?;
     let summary = Summary {
         errors: warnings.len(),
         ..Summary::default()
@@ -152,8 +159,8 @@ fn build_initial_report(config: &Config, dry_run: bool) -> anyhow::Result<ScanRe
     })
 }
 
-fn resolve_roots(config: &Config) -> Vec<ScannedRoot> {
-    // M0-1 scaffold: record configured roots; M1-2 will detect package-manager roots.
+fn resolve_roots(config: &Config, detected: &[packages::DetectedRoot]) -> Vec<ScannedRoot> {
+    // M0-1 scaffold: record configured roots; M1-2 adds detected package-manager roots.
     let mut roots: Vec<ScannedRoot> = config
         .roots
         .iter()
@@ -168,6 +175,21 @@ fn resolve_roots(config: &Config) -> Vec<ScannedRoot> {
         })
         .collect();
 
+    for dr in detected {
+        let normalized = safety::normalize_path(&dr.path);
+        let mut tags = vec!["detected".to_string()];
+        if let Some(tag) = dr.classification_tag() {
+            tags.push(tag.to_string());
+        }
+        tags.push(format!("manager:{}", dr.manager));
+        roots.push(ScannedRoot {
+            path: normalized.clone(),
+            kind: format!("{:?}", dr.kind),
+            exists: normalized.exists(),
+            tags,
+        });
+    }
+
     if roots.is_empty() {
         roots.push(ScannedRoot {
             path: std::path::PathBuf::from("~"),
@@ -180,11 +202,17 @@ fn resolve_roots(config: &Config) -> Vec<ScannedRoot> {
     roots
 }
 
-fn print_roots(config: &Config) {
-    let roots = resolve_roots(config);
+fn print_roots(config: &Config, detected: &[packages::DetectedRoot]) {
+    let roots = resolve_roots(config, detected);
     for root in roots {
         let exists = if root.exists { "exists" } else { "missing" };
-        println!("{}\t{}\t{}", root.kind, exists, root.path.display());
+        println!(
+            "{}\t{}\t{}\t{}",
+            root.kind,
+            exists,
+            root.path.display(),
+            root.tags.join(",")
+        );
     }
 }
 

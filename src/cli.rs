@@ -145,6 +145,9 @@ pub struct ExportArgs {
     /// Destination folder.
     #[arg(long)]
     pub to: Option<PathBuf>,
+    /// Directory holding timestamped reports (for latest lookup).
+    #[arg(long)]
+    pub report_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Args, Default)]

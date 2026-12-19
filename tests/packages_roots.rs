@@ -5,7 +5,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use cleaanup::cli::Profile;
 use cleaanup::config::Config;
-use cleaanup::packages::{DetectedRoot, RootKind, detect_roots};
+use cleaanup::packages::{DetectedRoot, RootKind, detect_roots_with_home};
 use cleaanup::walk::walk_inventory;
 
 #[test]
@@ -66,9 +66,11 @@ fn detect_roots_reports_existing_fake_home() {
     let dir = tempfile::tempdir().expect("tempdir");
     fs::create_dir_all(dir.path().join(".cargo/bin")).unwrap();
     fs::create_dir_all(dir.path().join(".cargo/registry")).unwrap();
-    // SAFETY: single-threaded test still races other env-touching tests; accept.
-    unsafe { std::env::set_var("HOME", dir.path().to_string_lossy().to_string()) };
-    let roots = detect_roots(Profile::MacDefault);
+    let roots = detect_roots_with_home(
+        Profile::MacDefault,
+        Some(dir.path().to_path_buf()),
+        String::new(),
+    );
     assert!(
         roots
             .iter()

@@ -141,10 +141,26 @@ fn build_initial_report(
 ) -> anyhow::Result<ScanReport> {
     let roots = resolve_roots(config, detected);
     let (inventory, warnings) = walk::walk_inventory(config, detected)?;
-    let findings = detect::detect_copy_folders(&inventory);
+    let mut findings = detect::detect_copy_folders(&inventory);
+    let stale = detect::detect_stale(
+        &inventory,
+        config.stale_days,
+        config.stale_mode,
+        config.include_package_caches,
+        std::time::SystemTime::now(),
+    );
+    let stale_files = stale
+        .iter()
+        .filter(|f| f.kind == cleaanup::model::FindingKind::StaleFile)
+        .count();
+    let stale_folders = stale.len() - stale_files;
+    let copy_count = findings.len();
+    findings.extend(stale);
     let summary = Summary {
         errors: warnings.len(),
-        copy_folders: findings.len(),
+        copy_folders: copy_count,
+        stale_files,
+        stale_folders,
         total_findings: findings.len(),
         ..Summary::default()
     };

@@ -1,15 +1,18 @@
 use std::process::ExitCode;
 
 use clap::Parser;
+use cleaanup::audit::AuditLog;
 use cleaanup::cli::OutputFormat;
-use cleaanup::cli::{Cli, Command, ScanArgs};
+use cleaanup::cli::{ActionArgs, Cli, Command, ScanArgs};
 use cleaanup::config::Config;
 use cleaanup::detect;
 use cleaanup::errors::{AppError, ExitKind};
-use cleaanup::model::{HostInfo, SCHEMA_VERSION, ScanReport, ScannedRoot, Summary};
+use cleaanup::model::{FindingKind, HostInfo, SCHEMA_VERSION, ScanReport, ScannedRoot, Summary};
 use cleaanup::packages;
+use cleaanup::quarantine;
 use cleaanup::report;
 use cleaanup::safety;
+use cleaanup::select;
 use cleaanup::walk;
 
 fn main() -> ExitCode {
@@ -107,17 +110,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             }
             Ok(())
         }
-        Command::Quarantine(args) => {
-            if args.keeps.is_empty() {
-                return Err(AppError::usage(
-                    "refusing to act on duplicate sets without an explicit keeper: \
-                     pass --keep <path|index|id> per set (never auto-picked); \
-                     `quarantine` is not implemented yet (planned in M5-1)",
-                )
-                .into());
-            }
-            Err(AppError::usage("`quarantine` is not implemented yet (planned in M5-1)").into())
-        }
+        Command::Quarantine(args) => run_quarantine(&cli, &args),
         Command::Restore(_) => {
             Err(AppError::usage("`restore` is not implemented yet (planned in M5-2)").into())
         }
@@ -133,6 +126,102 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             Err(AppError::usage("`delete` is not implemented yet (planned in M6-1)").into())
         }
     }
+}
+
+fn run_quarantine(cli: &Cli, args: &ActionArgs) -> anyhow::Result<()> {
+    let cfg = Config::load(cli.config.as_deref())?;
+    let path = report::resolve_report_path(args.report.as_deref(), &cfg.report_dir)
+        .map_err(|e| AppError::usage(e.to_string()))?;
+    let loaded = report::load_report(&path).map_err(|e| AppError::usage(e.to_string()))?;
+    let selected_refs =
+        quarantine::select_findings(&loaded.findings, &args.ids).map_err(AppError::usage)?;
+    let selected: Vec<_> = selected_refs.iter().map(|f| (*f).clone()).collect();
+
+    // Duplicate sets: an explicit keeper per group is required (never guessed).
+    let mut keeper_ids: Vec<String> = Vec::new();
+    let mut dup_groups: Vec<Option<String>> = Vec::new();
+    for f in &selected {
+        if f.kind == FindingKind::DuplicateFile && !dup_groups.contains(&f.group_id) {
+            dup_groups.push(f.group_id.clone());
+        }
+    }
+    for gid in &dup_groups {
+        let full_group: Vec<_> = loaded
+            .findings
+            .iter()
+            .filter(|f| f.kind == FindingKind::DuplicateFile && &f.group_id == gid)
+            .cloned()
+            .collect();
+        let keeper = args
+            .keeps
+            .iter()
+            .find_map(|spec| select::resolve_keep(&full_group, spec).ok());
+        match keeper {
+            Some(k) => keeper_ids.push(k.id.clone()),
+            None => {
+                return Err(AppError::usage(
+                    "refusing to quarantine duplicate set without an explicit keeper:                      pass --keep <path|index|id> for this set (never auto-picked)",
+                ).into());
+            }
+        }
+    }
+
+    let candidates: Vec<_> = selected
+        .into_iter()
+        .filter(|f| !keeper_ids.contains(&f.id))
+        .collect();
+    if candidates.is_empty() {
+        println!("nothing to quarantine (keepers only / keep-all)");
+        return Ok(());
+    }
+    if !loaded.config.include_package_caches
+        && candidates
+            .iter()
+            .any(|f| f.tags.iter().any(|t| t == "cache-report-only"))
+    {
+        return Err(AppError::refused(
+            "refused: selected findings include cache-report-only items;              re-scan with --include-package-caches to act on caches",
+        ).into());
+    }
+
+    let qdir = args
+        .quarantine_dir
+        .clone()
+        .unwrap_or_else(|| cfg.quarantine_dir.clone());
+    let run_id = quarantine::run_id_for(std::time::SystemTime::now());
+    let audit_path = AuditLog::default_path();
+    let manifest = quarantine::quarantine_findings(
+        &candidates,
+        &qdir,
+        &run_id,
+        cli.dry_run,
+        args.allow_cross_volume,
+        Some(&audit_path),
+    )
+    .map_err(|e| AppError::refused(format!("{e}")))?;
+
+    if cli.dry_run {
+        println!(
+            "dry-run: no files moved; planned {} move(s):",
+            manifest.entries.len()
+        );
+    } else {
+        println!(
+            "quarantined {} item(s) in {}",
+            manifest.entries.len(),
+            qdir.join(&run_id).display()
+        );
+    }
+    for e in &manifest.entries {
+        println!("{} -> {}", e.original.display(), e.quarantined.display());
+    }
+    if !cli.dry_run {
+        println!(
+            "manifest: {}",
+            qdir.join(&run_id).join("manifest.json").display()
+        );
+    }
+    Ok(())
 }
 
 fn validate_config(config: &Config) -> anyhow::Result<()> {

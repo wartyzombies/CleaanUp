@@ -165,6 +165,9 @@ pub struct ActionArgs {
     /// Required when acting on duplicate sets; never auto-picked.
     #[arg(long = "keep")]
     pub keeps: Vec<String>,
+    /// Allow cross-volume quarantine moves (copy+delete). Default: refuse.
+    #[arg(long, default_value_t = false)]
+    pub allow_cross_volume: bool,
 }
 
 #[derive(Debug, Clone, Args, Default)]

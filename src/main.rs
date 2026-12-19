@@ -72,13 +72,29 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Export(_) => {
             Err(AppError::usage("`export` is not implemented yet (planned in M4-2)").into())
         }
-        Command::Quarantine(_) => {
+        Command::Quarantine(args) => {
+            if args.keeps.is_empty() {
+                return Err(AppError::usage(
+                    "refusing to act on duplicate sets without an explicit keeper: \
+                     pass --keep <path|index|id> per set (never auto-picked); \
+                     `quarantine` is not implemented yet (planned in M5-1)",
+                )
+                .into());
+            }
             Err(AppError::usage("`quarantine` is not implemented yet (planned in M5-1)").into())
         }
         Command::Restore(_) => {
             Err(AppError::usage("`restore` is not implemented yet (planned in M5-2)").into())
         }
-        Command::Delete(_) => {
+        Command::Delete(args) => {
+            if args.keeps.is_empty() {
+                return Err(AppError::usage(
+                    "refusing to act on duplicate sets without an explicit keeper: \
+                     pass --keep <path|index|id> per set (never auto-picked); \
+                     `delete` is not implemented yet (planned in M6-1)",
+                )
+                .into());
+            }
             Err(AppError::usage("`delete` is not implemented yet (planned in M6-1)").into())
         }
     }

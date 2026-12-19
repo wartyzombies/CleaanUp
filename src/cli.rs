@@ -178,6 +178,12 @@ pub struct RestoreArgs {
     /// Force overwrite on conflict (unsafe; default false).
     #[arg(long, default_value_t = false)]
     pub force: bool,
+    /// Quarantine directory (for run-id lookup).
+    #[arg(long)]
+    pub quarantine_dir: Option<PathBuf>,
+    /// Restrict restore to entries whose original/quarantined path matches (repeatable).
+    #[arg(long = "id")]
+    pub ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Args, Default)]

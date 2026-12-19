@@ -242,6 +242,128 @@ pub fn select_findings<'a>(
     Ok(out)
 }
 
+pub fn load_manifest(path: &Path) -> Result<Manifest> {
+    let text = fs::read_to_string(path)
+        .with_context(|| format!("failed to read manifest {}", path.display()))?;
+    serde_json::from_str(&text)
+        .with_context(|| format!("failed to parse manifest {} (corrupt?)", path.display()))
+}
+
+/// Resolve a manifest spec: file path, run directory, or run id under
+/// `quarantine_dir`.
+pub fn resolve_manifest_path(spec: Option<&Path>, quarantine_dir: &Path) -> Result<PathBuf> {
+    let Some(spec) = spec else {
+        bail!("no manifest given: pass --manifest <path|run-id>");
+    };
+    if spec.is_file() {
+        return Ok(spec.to_path_buf());
+    }
+    if spec.is_dir() {
+        return Ok(spec.join("manifest.json"));
+    }
+    Ok(quarantine_dir.join(spec).join("manifest.json"))
+}
+
+fn entry_selected(entry: &ManifestEntry, selected: &[String]) -> bool {
+    selected.is_empty()
+        || selected.iter().any(|id| {
+            entry.original.to_string_lossy() == *id
+                || entry.quarantined.to_string_lossy() == *id
+                || entry.original.to_string_lossy().contains(id.as_str())
+        })
+}
+
+/// Restore entries from a manifest. Preflight refuses the whole run on
+/// corrupt/missing entries, protected destinations, fingerprint size
+/// mismatch, cross-volume, or destination conflicts (unless `force`,
+/// which removes the conflicting destination first). `--force` never
+/// applies to protected destinations. Audit entries are appended.
+pub fn restore_manifest(
+    manifest: &Manifest,
+    force: bool,
+    dry_run: bool,
+    audit_path: Option<&Path>,
+    selected: &[String],
+) -> Result<Vec<ManifestEntry>> {
+    if manifest.entries.is_empty() {
+        bail!("manifest has no entries (corrupt or empty)");
+    }
+    let entries: Vec<&ManifestEntry> = manifest
+        .entries
+        .iter()
+        .filter(|e| entry_selected(e, selected))
+        .collect();
+    if entries.is_empty() {
+        bail!("no manifest entries match the selected ids");
+    }
+    for e in &entries {
+        let meta = fs::symlink_metadata(&e.quarantined)
+            .with_context(|| format!("quarantined path missing: {}", e.quarantined.display()))?;
+        if let Some(reason) = safety::deny_reason(&e.original, &manifest.quarantine_dir) {
+            bail!("{}: {}", reason.message(), e.original.display());
+        }
+        if meta.file_type().is_file()
+            && let Some(fp) = &e.fingerprint
+            && meta.len() != fp.size_bytes
+        {
+            bail!(
+                "fingerprint mismatch for {}: size changed",
+                e.quarantined.display()
+            );
+        }
+        if !safety::same_volume(&e.quarantined, &e.original).unwrap_or(false) {
+            bail!(
+                "refused: cross-volume restore not supported in v1: {}",
+                e.quarantined.display()
+            );
+        }
+        if (e.original.exists() || e.original.symlink_metadata().is_ok()) && !force {
+            bail!(
+                "refused: destination already exists (use --force to overwrite): {}",
+                e.original.display()
+            );
+        }
+    }
+    if dry_run {
+        return Ok(entries.into_iter().cloned().collect());
+    }
+    let audit = audit_path.map(AuditLog::new);
+    let mut done = Vec::new();
+    for e in entries {
+        if let Some(parent) = e.original.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create {}", parent.display()))?;
+        }
+        if e.original.symlink_metadata().is_ok() {
+            // force path (preflight guaranteed force=true here)
+            let m = fs::symlink_metadata(&e.original)?;
+            if m.is_dir() && !m.file_type().is_symlink() {
+                fs::remove_dir_all(&e.original)?;
+            } else {
+                fs::remove_file(&e.original)?;
+            }
+        }
+        fs::rename(&e.quarantined, &e.original).with_context(|| {
+            format!(
+                "failed to restore {} -> {}",
+                e.quarantined.display(),
+                e.original.display()
+            )
+        })?;
+        if let Some(log) = &audit {
+            log.append(&AuditEntry {
+                timestamp: humantime::format_rfc3339(SystemTime::now()).to_string(),
+                action: "restore".into(),
+                status: "ok".into(),
+                target: Some(e.quarantined.to_string_lossy().to_string()),
+                details: Some(format!("-> {}", e.original.display())),
+            })?;
+        }
+        done.push((*e).clone());
+    }
+    Ok(done)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

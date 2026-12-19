@@ -5,6 +5,7 @@ use cleaanup::audit::AuditLog;
 use cleaanup::cli::OutputFormat;
 use cleaanup::cli::{ActionArgs, Cli, Command, ScanArgs};
 use cleaanup::config::Config;
+use cleaanup::delete;
 use cleaanup::detect;
 use cleaanup::errors::{AppError, ExitKind};
 use cleaanup::model::{FindingKind, HostInfo, SCHEMA_VERSION, ScanReport, ScannedRoot, Summary};
@@ -140,18 +141,117 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             }
             Ok(())
         }
-        Command::Delete(args) => {
-            if args.keeps.is_empty() {
+        Command::Delete(args) => run_delete(&cli, &args),
+    }
+}
+
+fn run_delete(cli: &Cli, args: &cleaanup::cli::DeleteArgs) -> anyhow::Result<()> {
+    let cfg = Config::load(cli.config.as_deref())?;
+    let path = report::resolve_report_path(args.report.as_deref(), &cfg.report_dir)
+        .map_err(|e| AppError::usage(e.to_string()))?;
+    let loaded = report::load_report(&path).map_err(|e| AppError::usage(e.to_string()))?;
+    let selected_refs =
+        quarantine::select_findings(&loaded.findings, &args.ids).map_err(AppError::usage)?;
+    let selected: Vec<_> = selected_refs.iter().map(|f| (*f).clone()).collect();
+
+    // Duplicate sets require an explicit keeper (never guessed).
+    let mut keeper_ids: Vec<String> = Vec::new();
+    let mut dup_groups: Vec<Option<String>> = Vec::new();
+    for f in &selected {
+        if f.kind == FindingKind::DuplicateFile && !dup_groups.contains(&f.group_id) {
+            dup_groups.push(f.group_id.clone());
+        }
+    }
+    for gid in &dup_groups {
+        let full_group: Vec<_> = loaded
+            .findings
+            .iter()
+            .filter(|f| f.kind == FindingKind::DuplicateFile && &f.group_id == gid)
+            .cloned()
+            .collect();
+        let keeper = args
+            .keeps
+            .iter()
+            .find_map(|spec| select::resolve_keep(&full_group, spec).ok());
+        match keeper {
+            Some(k) => keeper_ids.push(k.id.clone()),
+            None => {
                 return Err(AppError::usage(
-                    "refusing to act on duplicate sets without an explicit keeper: \
-                     pass --keep <path|index|id> per set (never auto-picked); \
-                     `delete` is not implemented yet (planned in M6-1)",
+                    "refusing to delete duplicate set without an explicit keeper: \
+                     pass --keep <path|index|id> for this set (never auto-picked)",
                 )
                 .into());
             }
-            Err(AppError::usage("`delete` is not implemented yet (planned in M6-1)").into())
         }
     }
+    let candidates: Vec<_> = selected
+        .into_iter()
+        .filter(|f| !keeper_ids.contains(&f.id))
+        .collect();
+    if candidates.is_empty() {
+        println!("nothing to delete (keepers only / keep-all)");
+        return Ok(());
+    }
+    if !loaded.config.include_package_caches
+        && candidates
+            .iter()
+            .any(|f| f.tags.iter().any(|t| t == "cache-report-only"))
+    {
+        return Err(AppError::refused(
+            "refused: selected findings include cache-report-only items; \
+             re-scan with --include-package-caches to act on caches",
+        )
+        .into());
+    }
+
+    let summary = delete::deletion_summary(&candidates);
+    print!("{summary}");
+    // Two confirmations: automation flags (both required if either given),
+    // otherwise interactive typed DELETE + typed count.
+    if args.confirm_delete.is_some() || args.confirm_count.is_some() {
+        delete::validate_confirmations(
+            args.confirm_delete.as_deref(),
+            args.confirm_count,
+            candidates.len(),
+        )
+        .map_err(AppError::usage)?;
+    } else {
+        let stdin = std::io::stdin();
+        let mut locked = stdin.lock();
+        delete::prompt_confirmations(
+            &mut locked,
+            &mut std::io::stdout(),
+            &summary,
+            candidates.len(),
+        )
+        .map_err(AppError::usage)?;
+    }
+
+    let qdir = cfg.quarantine_dir.clone();
+    let audit_path = AuditLog::default_path();
+    let outcome = delete::delete_findings(&candidates, &qdir, cli.dry_run, Some(&audit_path));
+    if cli.dry_run {
+        println!(
+            "dry-run: would permanently delete {} item(s):",
+            outcome.deleted.len()
+        );
+    } else {
+        println!("deleted {} item(s)", outcome.deleted.len());
+    }
+    for p in &outcome.deleted {
+        println!("{}", p.display());
+    }
+    if !outcome.failures.is_empty() {
+        for f in &outcome.failures {
+            eprintln!("refused/failed: {f}");
+        }
+        return Err(AppError::refused(format!(
+            "{} item(s) refused or failed revalidation; see above",
+            outcome.failures.len()
+        ))
+        .into());
+    }
+    Ok(())
 }
 
 fn run_quarantine(cli: &Cli, args: &ActionArgs) -> anyhow::Result<()> {

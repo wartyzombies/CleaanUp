@@ -112,3 +112,63 @@ fn missing_root_is_partial_exit_3_with_report() {
     let written: Vec<_> = fs::read_dir(&reports).unwrap().flatten().collect();
     assert_eq!(written.len(), 1, "report still written on partial scan");
 }
+
+#[test]
+fn tilde_config_dirs_expand_under_home_not_cwd() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let root = dir.path().join("root");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("a.txt"), "x").unwrap();
+    let cfg = dir.path().join("cfg.toml");
+    fs::write(
+        &cfg,
+        "report_dir = \"~/treports\"\nquarantine_dir = \"~/tq\"\nroots = [\"~/troot\"]\n",
+    )
+    .unwrap();
+    fs::create_dir_all(home.join("troot")).unwrap();
+    fs::write(home.join("troot/b.txt"), "y").unwrap();
+    let mut cmd = Command::cargo_bin("cleaanup").expect("bin");
+    cmd.env("HOME", &home)
+        .current_dir(dir.path())
+        .args(["--config", cfg.to_str().unwrap(), "scan"])
+        .assert()
+        .success();
+    assert!(
+        home.join("treports").is_dir(),
+        "report dir must expand under HOME"
+    );
+    assert!(
+        !dir.path().join("~").exists(),
+        "must not create literal ./~ tree"
+    );
+}
+
+#[test]
+fn list_unknown_kind_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    // reuse a scan to produce a report, then query bogus kind
+    fs::write(dir.path().join("a.txt"), "x").unwrap();
+    let reports = dir.path().join("reports");
+    let mut cmd = Command::cargo_bin("cleaanup").expect("bin");
+    cmd.args([
+        "scan",
+        "--root",
+        dir.path().to_str().unwrap(),
+        "--report-dir",
+        reports.to_str().unwrap(),
+    ])
+    .assert()
+    .success();
+    let mut cmd = Command::cargo_bin("cleaanup").expect("bin");
+    cmd.args([
+        "list",
+        "--report-dir",
+        reports.to_str().unwrap(),
+        "--kind",
+        "bogus",
+    ])
+    .assert()
+    .code(2);
+}

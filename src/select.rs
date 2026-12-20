@@ -101,6 +101,50 @@ pub fn resolve_keep_required<'a>(
     }
 }
 
+/// Resolve one keeper per duplicate group from `--keep` specs. Each spec
+/// is consumed by the first group it resolves in; a spec matching no
+/// group is an error naming the spec, and a group with no remaining
+/// spec is an error (never guesses).
+pub fn resolve_keepers_for_groups(
+    groups: &[Vec<Finding>],
+    specs: &[String],
+) -> Result<Vec<Vec<String>>, String> {
+    for spec in specs {
+        if !groups.iter().any(|g| resolve_keep(g, spec).is_ok()) {
+            return Err(format!(
+                "keep target '{spec}' not found in any selected duplicate set (use a 1-based index, finding id, or path)"
+            ));
+        }
+    }
+    let mut consumed = vec![false; specs.len()];
+    let mut out = Vec::new();
+    for group in groups {
+        let mut found: Option<String> = None;
+        for (i, spec) in specs.iter().enumerate() {
+            if consumed[i] {
+                continue;
+            }
+            if let Ok(f) = resolve_keep(group, spec) {
+                found = Some(f.id.clone());
+                consumed[i] = true;
+                break;
+            }
+        }
+        match found {
+            Some(id) => out.push(vec![id]),
+            None => {
+                let first = group.first();
+                return Err(format!(
+                    "no --keep given for duplicate set {}{}: pass --keep <path|index|id> per set (never auto-picked)",
+                    first.map_or_else(String::new, |f| f.id.clone()),
+                    first.map_or_else(String::new, |f| format!(" ({})", f.path.display()))
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Findings that remain action candidates after removing keepers.
 pub fn candidates_after_keep<'a>(group: &'a [Finding], keepers: &[&Finding]) -> Vec<&'a Finding> {
     group
@@ -193,6 +237,27 @@ mod tests {
         assert_eq!(resolve_keep(&g, "/x/b").unwrap().id, "dup-2");
         assert!(resolve_keep(&g, "nope").is_err());
         assert!(resolve_keep_required(&g, None).is_err());
+    }
+
+    #[test]
+    fn keepers_scoped_per_group_and_consumed() {
+        let mut g1 = group();
+        let mut g2 = vec![finding("dup-3", "/x/c"), finding("dup-4", "/x/d")];
+        g2.iter_mut()
+            .for_each(|f| f.group_id = Some("dup-group-2".into()));
+        let out =
+            resolve_keepers_for_groups(&[g1.clone(), g2.clone()], &["1".into(), "dup-4".into()])
+                .unwrap();
+        assert_eq!(
+            out,
+            vec![vec!["dup-1".to_string()], vec!["dup-4".to_string()]]
+        );
+        // one spec cannot cover two groups
+        assert!(resolve_keepers_for_groups(&[g1.clone(), g2.clone()], &["1".into()]).is_err());
+        // unknown spec is named
+        let err = resolve_keepers_for_groups(&[g1.clone()], &["zzz".into()]).unwrap_err();
+        assert!(err.contains("zzz"), "{err}");
+        let _ = &mut g1;
     }
 
     #[test]

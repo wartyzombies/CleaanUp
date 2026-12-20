@@ -37,3 +37,12 @@ fn scan_refuses_quarantine_root_as_target_root() {
         .code(4)
         .stderr(predicate::str::contains("quarantine"));
 }
+
+#[test]
+fn scan_refuses_case_variant_protected_root() {
+    let mut cmd = Command::cargo_bin("cleaanup").expect("bin");
+    cmd.args(["scan", "--root", "/SYSTEM"]);
+    cmd.assert()
+        .code(4)
+        .stderr(predicate::str::contains("refused").or(predicate::str::contains("protected")));
+}

@@ -119,6 +119,10 @@ pub struct InventoryRecord {
     pub tags: Vec<String>,
     pub is_symlink: bool,
     pub is_symlink_target_followed: bool,
+    #[serde(default)]
+    pub inode: Option<u64>,
+    #[serde(default)]
+    pub device: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -76,15 +76,28 @@ pub fn walk_inventory_with_progress(
         let iter = walker.into_iter();
         // handle hidden by filtering; WalkDir has no hidden toggle except min_depth/filter_entry
         // we'll manually skip hidden when include_hidden is false.
+        let quarantine_norm = safety::normalize_path(&config.quarantine_dir);
+        let report_norm = safety::normalize_path(&config.report_dir);
         let iter = iter.filter_entry(|e| {
+            if e.depth() == 0 {
+                return true;
+            }
+            let ep = safety::normalize_path(e.path());
+            // Prune protected/excluded/self-state subtrees without descending.
+            if safety::is_protected_system_path(&ep) {
+                return false;
+            }
+            if ep.starts_with(&quarantine_norm) || ep.starts_with(&report_norm) {
+                return false;
+            }
+            if is_excluded(&ep, &config.excludes) {
+                return false;
+            }
             if config.include_hidden {
                 return true;
             }
             let name = e.file_name().to_string_lossy();
-            if name == "." {
-                return true;
-            }
-            !name.starts_with('.')
+            name == "." || !name.starts_with('.')
         });
 
         for entry_res in iter {
@@ -189,6 +202,14 @@ pub fn walk_inventory_with_progress(
                 tags.push("terminal-app".to_string());
             }
 
+            #[cfg(unix)]
+            let (inode_opt, device_opt) = {
+                use std::os::unix::fs::MetadataExt;
+                (Some(meta.ino()), Some(meta.dev()))
+            };
+            #[cfg(not(unix))]
+            let (inode_opt, device_opt) = (None, None);
+
             records.push(InventoryRecord {
                 path: normalized,
                 entry_type,
@@ -200,6 +221,8 @@ pub fn walk_inventory_with_progress(
                 tags,
                 is_symlink,
                 is_symlink_target_followed: config.follow_symlinks && is_symlink,
+                inode: inode_opt,
+                device: device_opt,
             });
         }
     }
@@ -273,14 +296,16 @@ fn permissions_string(_meta: &fs::Metadata) -> Option<String> {
     None
 }
 
-fn is_readable(path: &Path, meta: &fs::Metadata) -> bool {
-    // Best-effort: for files try open; for dirs try read_dir; for symlinks readable if metadata readable.
-    if meta.file_type().is_file() {
-        fs::File::open(path).is_ok()
-    } else if meta.file_type().is_dir() {
-        fs::read_dir(path).is_ok()
-    } else {
-        // symlink/other - metadata access itself succeeded
+fn is_readable(_path: &Path, meta: &fs::Metadata) -> bool {
+    // Permission-bit heuristic (owner/group/other read). Avoids opening
+    // every file during a scan.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o444 != 0
+    }
+    #[cfg(not(unix))]
+    {
         true
     }
 }

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cli::{Profile, ScanArgs, StaleFolderMode, StaleMode};
 use crate::model::ScanConfigSnapshot;
+use crate::safety;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
@@ -54,8 +55,15 @@ impl Config {
         };
         let content = fs::read_to_string(path)
             .with_context(|| format!("failed to read config file: {}", path.display()))?;
-        let cfg: Self = toml::from_str(&content)
+        let mut cfg: Self = toml::from_str(&content)
             .with_context(|| format!("failed to parse TOML config: {}", path.display()))?;
+        cfg.quarantine_dir = safety::normalize_path(&cfg.quarantine_dir);
+        cfg.report_dir = safety::normalize_path(&cfg.report_dir);
+        cfg.roots = cfg
+            .roots
+            .iter()
+            .map(|r| safety::normalize_path(r))
+            .collect();
         Ok(cfg)
     }
 
@@ -64,7 +72,11 @@ impl Config {
             self.profile = profile;
         }
         if !args.roots.is_empty() {
-            self.roots = args.roots.clone();
+            self.roots = args
+                .roots
+                .iter()
+                .map(|r| safety::normalize_path(r))
+                .collect();
         }
         if let Some(days) = args.stale_days {
             self.stale_days = days;
@@ -73,7 +85,7 @@ impl Config {
             let dur = humantime::parse_duration(stale)
                 .with_context(|| format!("invalid --stale duration: {stale}"))?;
             let days = dur.as_secs().div_ceil(86_400);
-            self.stale_days = days.max(1);
+            self.stale_days = days;
         }
         if let Some(mode) = args.stale_mode {
             self.stale_mode = mode;
@@ -82,13 +94,19 @@ impl Config {
             self.stale_folder_mode = mode;
         }
         if let Some(dir) = &args.quarantine_dir {
-            self.quarantine_dir = dir.clone();
+            self.quarantine_dir = safety::normalize_path(dir);
         }
         if let Some(v) = args.include_package_caches {
             self.include_package_caches = v;
         }
+        if args.no_include_package_caches {
+            self.include_package_caches = false;
+        }
         if let Some(v) = args.follow_symlinks {
             self.follow_symlinks = v;
+        }
+        if args.no_follow_symlinks {
+            self.follow_symlinks = false;
         }
         if !args.excludes.is_empty() {
             self.excludes = args.excludes.clone();
@@ -99,8 +117,11 @@ impl Config {
         if let Some(v) = args.include_hidden {
             self.include_hidden = v;
         }
+        if args.no_include_hidden {
+            self.include_hidden = false;
+        }
         if let Some(dir) = &args.report_dir {
-            self.report_dir = dir.clone();
+            self.report_dir = safety::normalize_path(dir);
         }
         Ok(self)
     }
@@ -168,6 +189,38 @@ mod tests {
         assert_eq!(merged.stale_days, 10);
         assert_eq!(merged.stale_mode, StaleMode::Mtime);
         assert!(merged.include_package_caches);
+    }
+
+    #[test]
+    fn negation_flags_force_false_over_config_true() {
+        let cfg = Config {
+            include_package_caches: true,
+            follow_symlinks: true,
+            include_hidden: true,
+            ..Config::default()
+        };
+        let args = ScanArgs {
+            no_include_package_caches: true,
+            no_follow_symlinks: true,
+            no_include_hidden: true,
+            ..ScanArgs::default()
+        };
+        let merged = cfg.merged_with_scan_args(&args).expect("merge");
+        assert!(!merged.include_package_caches);
+        assert!(!merged.follow_symlinks);
+        assert!(!merged.include_hidden);
+    }
+
+    #[test]
+    fn stale_zero_days_allowed() {
+        let args = ScanArgs {
+            stale: Some("0d".to_string()),
+            ..ScanArgs::default()
+        };
+        let merged = Config::default()
+            .merged_with_scan_args(&args)
+            .expect("merge");
+        assert_eq!(merged.stale_days, 0);
     }
 
     #[test]

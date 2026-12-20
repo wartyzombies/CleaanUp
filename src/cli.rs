@@ -225,7 +225,7 @@ pub enum Profile {
     MacDefault,
     /// Home only.
     Home,
-    /// Full disk (opt-in): all detected roots incl. system locations.
+    /// Full disk (opt-in): walk all detected existing roots, except protected subtrees.
     /// Protected subtrees are still skipped and `/` itself stays refused.
     FullDisk,
 }

@@ -35,6 +35,9 @@ pub fn walk_inventory_with_progress(
         for dr in detected_roots {
             match dr.kind {
                 RootKind::Bin => all_roots.push((dr.path.clone(), config.max_depth)),
+                RootKind::SystemBin if config.profile == crate::cli::Profile::FullDisk => {
+                    all_roots.push((dr.path.clone(), config.max_depth));
+                }
                 RootKind::App => {
                     let d = config.max_depth.map_or(1, |m| m.min(1));
                     all_roots.push((dr.path.clone(), Some(d)));

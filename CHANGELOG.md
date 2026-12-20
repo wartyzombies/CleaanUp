@@ -3,7 +3,7 @@
 All notable changes to CleaanUp are documented here. This project follows
 the milestones in the plan (M0–M7).
 
-## [Unreleased] — M0–M7 complete
+## [0.2.0] — 2026-12-20 — M0–M7 complete + review fixes
 
 ### Safety contract (M0)
 - CLI scaffold with config precedence (defaults < TOML < CLI flags) and a

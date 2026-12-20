@@ -1,6 +1,6 @@
 use std::env;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use crate::cli::Profile;
 
@@ -297,13 +297,21 @@ pub fn detect_roots_with_home(
     let mut seen = std::collections::HashSet::new();
     roots.retain(|r| seen.insert(r.path.clone()));
 
+    // Profile semantics: Home keeps only roots under $HOME; MacDefault and
+    // FullDisk keep every detected root (protected subtrees are still
+    // skipped by the walker, and `/` itself remains a refused target).
+    if _profile == Profile::Home
+        && let Some(h) = &home
+    {
+        roots.retain(|r| r.path.starts_with(h));
+    }
+
     // Sort by manager then path for stable output.
     roots.sort_by(|a, b| a.manager.cmp(&b.manager).then(a.path.cmp(&b.path)));
     roots
 }
 
-/// Return the longest package-manager/source match for `path`, if any.
-pub fn root_source<'a>(roots: &'a [DetectedRoot], path: &'a Path) -> Option<&'a str> {
+fn best_root<'a>(roots: &'a [DetectedRoot], path: &'a Path) -> Option<&'a DetectedRoot> {
     let mut best: Option<(&DetectedRoot, usize)> = None;
     for r in roots {
         if is_under(path, &r.path) {
@@ -315,17 +323,17 @@ pub fn root_source<'a>(roots: &'a [DetectedRoot], path: &'a Path) -> Option<&'a 
             }
         }
     }
-    best.map(|(r, _)| r.manager.as_str())
+    best.map(|(r, _)| r)
+}
+
+/// Return the longest package-manager/source match for `path`, if any.
+pub fn root_source<'a>(roots: &'a [DetectedRoot], path: &'a Path) -> Option<&'a str> {
+    best_root(roots, path).map(|r| r.manager.as_str())
 }
 
 /// Return the RootKind for `path` based on detected roots.
 pub fn root_kind(roots: &[DetectedRoot], path: &Path) -> Option<RootKind> {
-    root_source(roots, path).and_then(|m| {
-        roots
-            .iter()
-            .find(|r| r.manager == m && is_under(path, &r.path))
-            .map(|r| r.kind)
-    })
+    best_root(roots, path).map(|r| r.kind)
 }
 
 fn is_under(path: &Path, root: &Path) -> bool {
@@ -336,7 +344,8 @@ fn is_under(path: &Path, root: &Path) -> bool {
     let mut rc = root.components();
     loop {
         match (pc.next(), rc.next()) {
-            (None, _) => return true,
+            (None, None) => return true,
+            (None, Some(_)) => return false, // path is an ancestor of root, not under it
             (Some(a), Some(b)) if a == b => {}
             (Some(_), None) => return true, // root exhausted, path longer -> under root
             _ => return false,
@@ -344,9 +353,19 @@ fn is_under(path: &Path, root: &Path) -> bool {
     }
 }
 
-/// Terminal-app candidate: a regular executable file inside a bin-like root.
-pub fn is_terminal_app_candidate(_path: &Path, meta: &fs::Metadata) -> bool {
+/// Terminal-app candidate: a regular executable file under a bin-like
+/// directory component (`bin`/`sbin`/`shims`).
+pub fn is_terminal_app_candidate(path: &Path, meta: &fs::Metadata) -> bool {
     if !meta.file_type().is_file() {
+        return false;
+    }
+    let in_bin = path.components().any(|c| {
+        matches!(
+            c.as_os_str().to_string_lossy().as_ref(),
+            "bin" | "sbin" | "shims"
+        )
+    });
+    if !in_bin {
         return false;
     }
     #[cfg(unix)]
@@ -356,27 +375,7 @@ pub fn is_terminal_app_candidate(_path: &Path, meta: &fs::Metadata) -> bool {
     }
     #[cfg(not(unix))]
     {
-        let _ = path;
         true
-    }
-}
-
-/// Normalize a path: lexical resolution without following symlinks.
-pub fn normalize_root(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        match comp {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            _ => out.push(comp.as_os_str()),
-        }
-    }
-    if out.as_os_str().is_empty() {
-        PathBuf::from("/")
-    } else {
-        out
     }
 }
 
@@ -459,7 +458,8 @@ mod tests {
     #[test]
     fn terminal_app_candidate_executable_only() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let exe = tmp.path().join("tool");
+        fs::create_dir_all(tmp.path().join("bin")).unwrap();
+        let exe = tmp.path().join("bin/tool");
         fs::write(&exe, "#!/bin/sh\n").unwrap();
         #[cfg(unix)]
         {
@@ -477,6 +477,39 @@ mod tests {
             let meta = fs::metadata(&exe).unwrap();
             assert!(is_terminal_app_candidate(&exe, &meta));
         }
+    }
+
+    #[test]
+    fn ancestor_of_root_is_not_under_it() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        make_home_layout(tmp.path());
+        let roots = detect_roots_with_home(
+            Profile::MacDefault,
+            Some(tmp.path().to_path_buf()),
+            String::new(),
+        );
+        // $HOME itself is an ancestor of ~/.cargo/registry, not under any root.
+        assert_eq!(root_source(&roots, tmp.path()), None);
+        let cargo_dir = tmp.path().join(".cargo");
+        assert_eq!(root_source(&roots, &cargo_dir), None);
+        assert_eq!(root_kind(&roots, &cargo_dir), None);
+        // descendants still match
+        assert_eq!(
+            root_kind(&roots, &tmp.path().join(".cargo/registry/x")),
+            Some(RootKind::Cache)
+        );
+    }
+
+    #[test]
+    fn home_profile_keeps_only_home_roots() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        make_home_layout(tmp.path());
+        let home = Some(tmp.path().to_path_buf());
+        let home_roots = detect_roots_with_home(Profile::Home, home.clone(), String::new());
+        assert!(home_roots.iter().all(|r| r.path.starts_with(tmp.path())));
+        assert!(home_roots.iter().any(|r| r.path.ends_with(".cargo/bin")));
+        let mac_roots = detect_roots_with_home(Profile::MacDefault, home, String::new());
+        assert!(mac_roots.len() >= home_roots.len());
     }
 
     #[test]

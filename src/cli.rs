@@ -78,12 +78,16 @@ pub struct ScanArgs {
     pub quarantine_dir: Option<PathBuf>,
 
     /// Include package-manager caches/registries as actionable candidates.
-    #[arg(long)]
+    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     pub include_package_caches: Option<bool>,
+    #[arg(long, default_value_t = false)]
+    pub no_include_package_caches: bool,
 
     /// Follow symlinks (default: false).
-    #[arg(long)]
+    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     pub follow_symlinks: Option<bool>,
+    #[arg(long, default_value_t = false)]
+    pub no_follow_symlinks: bool,
 
     /// Exclude paths containing this substring/component (repeatable).
     #[arg(long = "exclude")]
@@ -94,8 +98,10 @@ pub struct ScanArgs {
     pub max_depth: Option<usize>,
 
     /// Include hidden dotfiles/directories (default: true).
-    #[arg(long)]
+    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     pub include_hidden: Option<bool>,
+    #[arg(long, default_value_t = false)]
+    pub no_include_hidden: bool,
 
     /// Output path for report JSON.
     #[arg(long)]
@@ -197,7 +203,7 @@ pub struct DeleteArgs {
     /// Confirmation token #1 (must be DELETE).
     #[arg(long)]
     pub confirm_delete: Option<String>,
-    /// Confirmation token #2 (exact selected count).
+    /// Confirmation token #2 (exact candidate count after keepers removed).
     #[arg(long)]
     pub confirm_count: Option<usize>,
     /// Duplicate keeper(s): 1-based index, finding id, or path (repeatable).
@@ -219,7 +225,8 @@ pub enum Profile {
     MacDefault,
     /// Home only.
     Home,
-    /// Full disk (opt-in).
+    /// Full disk (opt-in): all detected roots incl. system locations.
+    /// Protected subtrees are still skipped and `/` itself stays refused.
     FullDisk,
 }
 
@@ -290,6 +297,38 @@ mod tests {
                 assert_eq!(args.profile, Some(Profile::MacDefault));
                 assert_eq!(args.stale_days, Some(30));
                 assert_eq!(args.stale_mode, Some(StaleMode::Mtime));
+            }
+            _ => panic!("expected scan"),
+        }
+    }
+
+    #[test]
+    fn parses_bare_boolean_flags_and_negations() {
+        let cli = Cli::try_parse_from([
+            "cleaanup",
+            "scan",
+            "--include-package-caches",
+            "--follow-symlinks",
+        ])
+        .expect("parse");
+        match cli.command {
+            Some(Command::Scan(a)) => {
+                assert_eq!(a.include_package_caches, Some(true));
+                assert_eq!(a.follow_symlinks, Some(true));
+            }
+            _ => panic!("expected scan"),
+        }
+        let cli = Cli::try_parse_from([
+            "cleaanup",
+            "scan",
+            "--no-include-package-caches",
+            "--no-include-hidden",
+        ])
+        .expect("parse");
+        match cli.command {
+            Some(Command::Scan(a)) => {
+                assert!(a.no_include_package_caches);
+                assert!(a.no_include_hidden);
             }
             _ => panic!("expected scan"),
         }

@@ -79,3 +79,44 @@ fn large_streaming_hash() {
     let f = scan(dir.path());
     assert_eq!(f.len(), 2);
 }
+
+#[test]
+fn findings_propagate_inventory_tags() {
+    #[cfg(unix)]
+    {
+        use cleaanup::packages::{DetectedRoot, RootKind};
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        for name in ["one", "two"] {
+            let p = bin.join(name);
+            fs::write(&p, "same").unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let detected = vec![DetectedRoot {
+            path: bin,
+            manager: "cargo".into(),
+            kind: RootKind::Bin,
+        }];
+        let cfg = cleaanup::config::Config {
+            roots: vec![dir.path().to_path_buf()],
+            ..Default::default()
+        };
+        let (inv, _) = cleaanup::walk::walk_inventory(&cfg, &detected).unwrap();
+        let f = cleaanup::detect::detect_duplicates(&inv, false);
+        assert_eq!(f.len(), 2);
+        assert!(
+            f.iter()
+                .all(|x| x.tags.contains(&"package-manager:cargo".to_string())),
+            "{:?}",
+            f[0].tags
+        );
+        assert!(
+            f.iter()
+                .all(|x| x.tags.contains(&"terminal-app".to_string())),
+            "{:?}",
+            f[0].tags
+        );
+    }
+}

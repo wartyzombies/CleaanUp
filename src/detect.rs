@@ -30,12 +30,54 @@ pub fn is_copy_folder_name(name: &str) -> Option<String> {
     None
 }
 
-fn computed_dir_size(path: &Path, inventory: &[InventoryRecord]) -> u64 {
-    inventory
-        .iter()
-        .filter(|r| r.path != path && r.path.starts_with(path))
-        .filter_map(|r| r.size_bytes)
-        .sum()
+/// Sorted-path index so subtree sizes are range sums, not O(n) per dir.
+struct SizeIndex<'a> {
+    sorted: Vec<&'a InventoryRecord>,
+}
+impl<'a> SizeIndex<'a> {
+    fn new(inventory: &'a [InventoryRecord]) -> Self {
+        let mut sorted: Vec<&InventoryRecord> = inventory.iter().collect();
+        sorted.sort_by(|a, b| a.path.cmp(&b.path));
+        Self { sorted }
+    }
+    fn size_under(&self, path: &Path) -> u64 {
+        let start = self.sorted.partition_point(|r| r.path.as_path() < path);
+        let mut total = 0u64;
+        for r in &self.sorted[start..] {
+            if !r.path.starts_with(path) {
+                break;
+            }
+            if r.path.as_path() != path {
+                total += r.size_bytes.unwrap_or(0);
+            }
+        }
+        total
+    }
+}
+
+fn finding_tags(rec: &InventoryRecord, extra: &str) -> Vec<String> {
+    let mut tags = vec![extra.to_string()];
+    for t in &rec.tags {
+        if t != "inventory" && !tags.contains(t) {
+            tags.push(t.clone());
+        }
+    }
+    tags
+}
+
+fn fingerprint_for(rec: &InventoryRecord, size: u64) -> Fingerprint {
+    Fingerprint {
+        size_bytes: size,
+        mtime_epoch_secs: rec
+            .timestamps
+            .modified
+            .as_deref()
+            .and_then(|s| humantime::parse_rfc3339(s).ok())
+            .and_then(|t| t.duration_since(std::time::SystemTime::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64),
+        inode: rec.inode,
+        device: rec.device,
+    }
 }
 
 /// Detect copy-suffix folders from inventory records (report-only).
@@ -53,6 +95,7 @@ pub fn detect_copy_folders(inventory: &[InventoryRecord]) -> Vec<Finding> {
         })
         .collect();
     dirs.sort_by(|a, b| a.path.cmp(&b.path));
+    let sizes = SizeIndex::new(inventory);
 
     dirs.iter()
         .enumerate()
@@ -64,7 +107,7 @@ pub fn detect_copy_folders(inventory: &[InventoryRecord]) -> Vec<Finding> {
                 .unwrap_or_default();
             let stem = is_copy_folder_name(name).unwrap_or_default();
             let sibling = rec.path.parent().map(|p| p.join(&stem));
-            let size = computed_dir_size(&rec.path, inventory);
+            let size = sizes.size_under(&rec.path);
             let reason = match &sibling {
                 Some(s) if paths.contains(s) => format!(
                     "folder name ends with ' copy'; possible original sibling: {}",
@@ -79,15 +122,10 @@ pub fn detect_copy_folders(inventory: &[InventoryRecord]) -> Vec<Finding> {
                 size_bytes: Some(size),
                 timestamps: rec.timestamps.clone(),
                 reason,
-                tags: vec!["copy-folder".to_string()],
+                tags: finding_tags(rec, "copy-folder"),
                 group_id: None,
                 recommended_action: Recommendation::ReportOnly,
-                fingerprint: Some(Fingerprint {
-                    size_bytes: size,
-                    mtime_epoch_secs: None,
-                    inode: None,
-                    device: None,
-                }),
+                fingerprint: Some(fingerprint_for(rec, size)),
             }
         })
         .collect()
@@ -150,6 +188,7 @@ pub fn detect_stale(
         }
     }
     hits.sort_by(|a, b| a.path.cmp(&b.path));
+    let sizes = SizeIndex::new(inventory);
 
     hits.iter()
         .enumerate()
@@ -164,7 +203,7 @@ pub fn detect_stale(
                 .map(|d| d.as_secs() / 86_400)
                 .unwrap_or(0);
             let size = if is_dir {
-                computed_dir_size(&rec.path, inventory)
+                sizes.size_under(&rec.path)
             } else {
                 rec.size_bytes.unwrap_or(0)
             };
@@ -182,21 +221,10 @@ pub fn detect_stale(
                     "unused for {}d ({} {} >= threshold {}d)",
                     age_days, label, ts_str, stale_days
                 ),
-                tags: vec!["stale".to_string()],
+                tags: finding_tags(rec, "stale"),
                 group_id: None,
                 recommended_action: Recommendation::ReportOnly,
-                fingerprint: Some(Fingerprint {
-                    size_bytes: size,
-                    mtime_epoch_secs: rec
-                        .timestamps
-                        .modified
-                        .as_deref()
-                        .and_then(|s| humantime::parse_rfc3339(s).ok())
-                        .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
-                        .map(|d| d.as_secs() as i64),
-                    inode: None,
-                    device: None,
-                }),
+                fingerprint: Some(fingerprint_for(rec, size)),
             }
         })
         .collect()
@@ -333,7 +361,13 @@ pub fn detect_duplicates(
                 .map(|(k, _)| k)
                 .collect()
         };
+        let mut seen_inodes: HashSet<(u64, u64)> = HashSet::new();
         for (rec, (dev0, ino0, ino, dev)) in recs.iter().zip(keys_inodes.iter()) {
+            // One finding per distinct inode: extra hardlink names for the
+            // same inode are not separate candidates.
+            if (*dev0 != 0 || *ino0 != 0) && !seen_inodes.insert((*dev0, *ino0)) {
+                continue;
+            }
             seq += 1;
             let hardlink_note = if shared_inode_paths.contains(&(*dev0, *ino0)) {
                 "; shares inode with another path (hardlink)"
@@ -350,7 +384,7 @@ pub fn detect_duplicates(
                     "duplicate content sha256:{} size:{} count:{} reclaimable:{} bytes{}",
                     hash, size, distinct_count, reclaimable, hardlink_note
                 ),
-                tags: vec!["duplicate".to_string()],
+                tags: finding_tags(rec, "duplicate"),
                 group_id: Some(format!("dup-group-{}", gi + 1)),
                 recommended_action: Recommendation::ReportOnly,
                 fingerprint: Some(Fingerprint {
@@ -362,8 +396,8 @@ pub fn detect_duplicates(
                         .and_then(|s| humantime::parse_rfc3339(s).ok())
                         .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
                         .map(|d| d.as_secs() as i64),
-                    inode: *ino,
-                    device: *dev,
+                    inode: rec.inode.or(*ino),
+                    device: rec.device.or(*dev),
                 }),
             });
         }

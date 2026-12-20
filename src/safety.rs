@@ -81,7 +81,7 @@ pub fn deny_reason(path: &Path, quarantine_dir: &Path) -> Option<DenyReason> {
     }
 
     let q = normalize_path(quarantine_dir);
-    if normalized == q {
+    if normalized == q || normalized.starts_with(&q) {
         return Some(DenyReason::QuarantineRoot);
     }
 
@@ -103,9 +103,39 @@ pub fn validate_target_path(path: &Path, quarantine_dir: &Path) -> Result<PathBu
 
 /// Protected system paths denied by default.
 /// `/usr` is denied except carefully selected `/usr/local` subpaths.
+/// Resolve symlinks in the nearest existing ancestor (lexical fallback
+/// for the non-existing tail). Guards against `~/link -> /System` style
+/// ancestry bypasses that purely lexical checks miss.
+pub fn canonicalize_ancestor(path: &Path) -> PathBuf {
+    let normalized = normalize_path(path);
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = normalized.clone();
+    loop {
+        if cur.symlink_metadata().is_ok() {
+            match std::fs::canonicalize(&cur) {
+                Ok(mut base) => {
+                    for part in rest.iter().rev() {
+                        base.push(part);
+                    }
+                    return base;
+                }
+                Err(_) => return normalized,
+            }
+        }
+        match cur.file_name() {
+            Some(name) => {
+                rest.push(name.to_os_string());
+                cur.pop();
+            }
+            None => return normalized,
+        }
+    }
+}
+
 pub fn is_protected_system_path(path: &Path) -> bool {
-    let p = normalize_path(path);
-    let s = p.to_string_lossy();
+    let p = canonicalize_ancestor(path);
+    let lower = p.to_string_lossy().to_ascii_lowercase();
+    let s: &str = &lower;
 
     // Explicitly allowed /usr/local subpaths (package-manager bins only; conservative).
     const ALLOWED_USR_LOCAL: &[&str] = &[
@@ -117,7 +147,8 @@ pub fn is_protected_system_path(path: &Path) -> bool {
         "/usr/local/opt",
     ];
     for allowed in ALLOWED_USR_LOCAL {
-        if s == *allowed || s.starts_with(&format!("{allowed}/")) {
+        let a = allowed.to_ascii_lowercase();
+        if *s == a || s.starts_with(&format!("{a}/")) {
             return false;
         }
     }
@@ -131,7 +162,8 @@ pub fn is_protected_system_path(path: &Path) -> bool {
         "/dev",
     ];
     for denied in DENIED_PREFIXES {
-        if s == *denied || s.starts_with(&format!("{denied}/")) {
+        let d = denied.to_ascii_lowercase();
+        if *s == d || s.starts_with(&format!("{d}/")) {
             return true;
         }
     }
@@ -192,6 +224,39 @@ mod tests {
         assert_eq!(deny_reason(Path::new("/"), q), Some(DenyReason::RootPath));
         assert_eq!(
             deny_reason(Path::new("/tmp/q"), q),
+            Some(DenyReason::QuarantineRoot)
+        );
+    }
+
+    #[test]
+    fn denylist_blocks_case_variants() {
+        let q = Path::new("/Users/example/.cleaanup/quarantine");
+        assert!(deny_reason(Path::new("/SYSTEM"), q).is_some());
+        assert!(deny_reason(Path::new("/SyStEm/Library"), q).is_some());
+        assert!(deny_reason(Path::new("/USR/BIN"), q).is_some());
+        assert!(deny_reason(Path::new("/usr/local/bin"), q).is_none());
+    }
+
+    #[test]
+    fn denylist_blocks_symlinked_ancestor() {
+        #[cfg(unix)]
+        {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let link = dir.path().join("link");
+            std::os::unix::fs::symlink("/System", &link).expect("symlink");
+            let q = dir.path().join("q");
+            assert!(
+                deny_reason(&link, &q).is_some(),
+                "symlink to /System must be denied"
+            );
+        }
+    }
+
+    #[test]
+    fn denies_quarantine_subtree() {
+        let q = Path::new("/tmp/q");
+        assert_eq!(
+            deny_reason(Path::new("/tmp/q/run1/file"), q),
             Some(DenyReason::QuarantineRoot)
         );
     }

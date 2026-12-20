@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-use crate::model::{Finding, FindingKind, ScanReport};
+use crate::model::{Finding, FindingKind, SCHEMA_VERSION, ScanReport};
 
 pub fn kind_name(kind: &FindingKind) -> &'static str {
     match kind {
@@ -45,8 +45,17 @@ pub fn write_report_file(
 pub fn load_report(path: &Path) -> Result<ScanReport> {
     let text = fs::read_to_string(path)
         .with_context(|| format!("failed to read report {}", path.display()))?;
-    serde_json::from_str(&text)
-        .with_context(|| format!("failed to parse report {}", path.display()))
+    let report: ScanReport = serde_json::from_str(&text)
+        .with_context(|| format!("failed to parse report {}", path.display()))?;
+    if report.schema_version != SCHEMA_VERSION {
+        anyhow::bail!(
+            "unsupported report schema_version {} in {} (expected {})",
+            report.schema_version,
+            path.display(),
+            SCHEMA_VERSION
+        );
+    }
+    Ok(report)
 }
 
 /// Newest `*.json` in `dir` by modified time (name tiebreak), if any.
@@ -162,17 +171,23 @@ fn csv_escape(s: &str) -> String {
 }
 
 pub fn format_csv(findings: &[&Finding]) -> String {
-    let mut out = String::from("id,kind,path,size_bytes,modified,reason,tags\n");
+    let mut out = String::from(
+        "id,kind,path,size_bytes,created,modified,accessed,reason,tags,group_id,recommended_action\n",
+    );
     for f in findings {
         out.push_str(&format!(
-            "{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{}\n",
             csv_escape(&f.id),
             kind_name(&f.kind),
             csv_escape(&f.path.to_string_lossy()),
             f.size_bytes.map_or_else(String::new, |s| s.to_string()),
+            csv_escape(f.timestamps.created.as_deref().unwrap_or("")),
             csv_escape(f.timestamps.modified.as_deref().unwrap_or("")),
+            csv_escape(f.timestamps.accessed.as_deref().unwrap_or("")),
             csv_escape(&f.reason),
-            csv_escape(&f.tags.join(","))
+            csv_escape(&f.tags.join(",")),
+            csv_escape(f.group_id.as_deref().unwrap_or("")),
+            recommendation_name(&f.recommended_action),
         ));
     }
     out
@@ -210,28 +225,10 @@ pub fn recommendation_name(r: &crate::model::Recommendation) -> &'static str {
     }
 }
 
-/// Full CSV export with required columns.
+/// Full CSV export with required columns (same shape as `list --format csv`).
 pub fn format_report_csv(report: &ScanReport) -> String {
-    let mut out = String::from(
-        "id,kind,path,size_bytes,created,modified,accessed,reason,tags,group_id,recommended_action\n",
-    );
-    for f in &report.findings {
-        out.push_str(&format!(
-            "{},{},{},{},{},{},{},{},{},{},{}\n",
-            csv_escape(&f.id),
-            kind_name(&f.kind),
-            csv_escape(&f.path.to_string_lossy()),
-            f.size_bytes.map_or_else(String::new, |s| s.to_string()),
-            csv_escape(f.timestamps.created.as_deref().unwrap_or("")),
-            csv_escape(f.timestamps.modified.as_deref().unwrap_or("")),
-            csv_escape(f.timestamps.accessed.as_deref().unwrap_or("")),
-            csv_escape(&f.reason),
-            csv_escape(&f.tags.join(";")),
-            csv_escape(f.group_id.as_deref().unwrap_or("")),
-            recommendation_name(&f.recommended_action),
-        ));
-    }
-    out
+    let refs: Vec<&Finding> = report.findings.iter().collect();
+    format_csv(&refs)
 }
 
 /// Human-readable TXT export: summary header plus the findings table.
@@ -284,6 +281,15 @@ pub fn export_report(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn load_report_rejects_unknown_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("future.json");
+        fs::write(&path, r#"{"schema_version":999,"tool_version":"x","generated_at":"2026-01-01T00:00:00Z","host":{"os":"macos","arch":"aarch64","hostname":null},"config":{"profile":"mac-default","roots":[],"stale_days":1,"stale_mode":"mtime","stale_folder_mode":"self","quarantine_dir":"/tmp/q","include_package_caches":false,"follow_symlinks":false,"report_dir":"/tmp/r","dry_run":false},"roots":[],"summary":{"total_findings":0,"duplicates":0,"copy_folders":0,"stale_files":0,"stale_folders":0,"terminal_apps":0,"errors":0},"findings":[],"inventory":[],"warnings":[]}"#).unwrap();
+        let err = load_report(&path).unwrap_err();
+        assert!(err.to_string().contains("schema_version 999"), "{err}");
+    }
 
     #[test]
     fn latest_picks_newest() {

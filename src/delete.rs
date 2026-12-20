@@ -100,16 +100,44 @@ pub fn deletion_summary(findings: &[Finding]) -> String {
     out
 }
 
-fn revalidate(finding: &Finding) -> Result<()> {
+/// Total size of regular files under `path` (0 for non-dirs), without
+/// following symlinks.
+pub fn tree_size(path: &Path) -> u64 {
+    let mut total = 0u64;
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        let Ok(meta) = fs::symlink_metadata(&cur) else {
+            continue;
+        };
+        if meta.file_type().is_dir() {
+            if let Ok(rd) = fs::read_dir(&cur) {
+                for e in rd.flatten() {
+                    stack.push(e.path());
+                }
+            }
+        } else if meta.file_type().is_file() {
+            total += meta.len();
+        }
+    }
+    total
+}
+
+/// Revalidate a finding against its recorded fingerprint: size (file
+/// length, or subtree size for dirs), mtime, inode/device when recorded.
+pub fn revalidate_finding(finding: &Finding) -> Result<()> {
     let meta = fs::symlink_metadata(&finding.path)
         .with_context(|| format!("target no longer exists: {}", finding.path.display()))?;
     if let Some(fp) = &finding.fingerprint {
-        let is_file = meta.file_type().is_file();
-        if is_file && meta.len() != fp.size_bytes {
+        let actual_size = if meta.is_dir() && !meta.file_type().is_symlink() {
+            tree_size(&finding.path)
+        } else {
+            meta.len()
+        };
+        if actual_size != fp.size_bytes {
             bail!(
                 "fingerprint mismatch for {}: size {} != recorded {}",
                 finding.path.display(),
-                meta.len(),
+                actual_size,
                 fp.size_bytes
             );
         }
@@ -150,6 +178,30 @@ fn revalidate(finding: &Finding) -> Result<()> {
     Ok(())
 }
 
+fn is_dir_finding(f: &Finding) -> bool {
+    matches!(f.kind, FindingKind::StaleFolder | FindingKind::CopyFolder)
+        || fs::symlink_metadata(&f.path).is_ok_and(|m| m.is_dir())
+}
+
+/// Normalize an action selection: dedupe by path and drop descendants of
+/// selected directories (moving/deleting the ancestor covers them, and
+/// attempting both would fail mid-run).
+pub fn normalize_selection(findings: &[Finding]) -> Vec<Finding> {
+    let mut seen = std::collections::HashSet::new();
+    let uniq: Vec<&Finding> = findings
+        .iter()
+        .filter(|f| seen.insert(f.path.clone()))
+        .collect();
+    uniq.iter()
+        .filter(|f| {
+            !uniq
+                .iter()
+                .any(|g| g.path != f.path && f.path.starts_with(&g.path) && is_dir_finding(g))
+        })
+        .map(|f| (*f).clone())
+        .collect()
+}
+
 /// Delete validated selected findings. Per-item failures (missing,
 /// fingerprint mismatch, protected) abort that item only and are
 /// reported in the outcome; validated items still proceed. Dry-run
@@ -160,6 +212,8 @@ pub fn delete_findings(
     dry_run: bool,
     audit_path: Option<&Path>,
 ) -> DeleteOutcome {
+    let normalized = normalize_selection(findings);
+    let findings: &[Finding] = &normalized;
     let mut outcome = DeleteOutcome::default();
     let audit = audit_path.map(AuditLog::new);
     for f in findings {
@@ -169,7 +223,7 @@ pub fn delete_findings(
                 .push(format!("{}: {}", reason.message(), f.path.display()));
             continue;
         }
-        if let Err(e) = revalidate(f) {
+        if let Err(e) = revalidate_finding(f) {
             outcome.failures.push(format!("{e:#}"));
             continue;
         }
@@ -219,10 +273,6 @@ pub fn delete_findings(
     outcome
 }
 
-pub fn is_deletable_kind(f: &Finding) -> bool {
-    !matches!(f.kind, FindingKind::TerminalApp)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -263,7 +313,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("a.txt");
         fs::write(&file, "hi").unwrap();
-        let out = delete_findings(&[finding(&file, 99)], dir.path(), false, None);
+        let out = delete_findings(&[finding(&file, 99)], &dir.path().join("q"), false, None);
         assert!(file.exists());
         assert_eq!(out.deleted.len(), 0);
         assert!(
@@ -285,6 +335,26 @@ mod tests {
         );
         assert_eq!(out.deleted.len(), 0);
         assert!(!out.failures.is_empty());
+    }
+
+    #[test]
+    fn nested_selection_deletes_ancestor_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        let inner = sub.join("a.txt");
+        fs::write(&inner, "hi").unwrap();
+        let mut dir_finding = finding(&sub, 2);
+        dir_finding.kind = crate::model::FindingKind::StaleFolder;
+        let out = delete_findings(
+            &[dir_finding, finding(&inner, 2)],
+            &dir.path().join("q"),
+            false,
+            None,
+        );
+        assert!(out.failures.is_empty(), "{:?}", out.failures);
+        assert_eq!(out.deleted.len(), 1);
+        assert!(!sub.exists());
     }
 
     #[test]

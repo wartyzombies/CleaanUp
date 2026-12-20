@@ -23,6 +23,8 @@ fn rec(path: &str, kind: &str, modified: &str, tags: &[&str]) -> InventoryRecord
         tags: tags.iter().map(|s| s.to_string()).collect(),
         is_symlink: false,
         is_symlink_target_followed: false,
+        inode: None,
+        device: None,
     }
 }
 

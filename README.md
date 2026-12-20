@@ -105,7 +105,7 @@ Default scope (`--profile mac-default`): home-based package roots plus
   asdf/mise, conda/mamba, sdkman, composer, system/user bins, and apps.
 - Bins are reportable; caches/registries/stores are `cache-report-only`.
 - A *terminal app* is any regular executable file in a bin directory.
-- `--profile home` scans home only; `--profile full-disk` is opt-in.
+- `--profile home` scans home roots only; `--profile mac-default` scans home/apps/package roots; `--profile full-disk` opts in to walking all detected existing roots, including system-bin roots, while protected subtrees (`/System`, `/bin`, `/usr`, `/dev`, `/private/var/db`) remain refused; `/` itself is never accepted.
 
 Detectors:
 

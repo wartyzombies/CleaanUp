@@ -54,7 +54,7 @@ pub fn detect_roots(profile: Profile) -> Vec<DetectedRoot> {
 /// Like `detect_roots` with an explicit home/user (used by tests to avoid
 /// mutating process-global env vars).
 pub fn detect_roots_with_home(
-    _profile: Profile,
+    profile: Profile,
     home: Option<PathBuf>,
     user: String,
 ) -> Vec<DetectedRoot> {
@@ -297,13 +297,25 @@ pub fn detect_roots_with_home(
     let mut seen = std::collections::HashSet::new();
     roots.retain(|r| seen.insert(r.path.clone()));
 
-    // Profile semantics: Home keeps only roots under $HOME; MacDefault and
-    // FullDisk keep every detected root (protected subtrees are still
-    // skipped by the walker, and `/` itself remains a refused target).
-    if _profile == Profile::Home
-        && let Some(h) = &home
-    {
-        roots.retain(|r| r.path.starts_with(h));
+    // Profile semantics:
+    // - Home: only roots under $HOME.
+    // - MacDefault: detected roots (home + apps + package managers).
+    // - FullDisk: every detected root, including system-bin roots where
+    //   they exist. `/` itself is never added and remains refused.
+    match profile {
+        Profile::Home => {
+            if let Some(h) = &home {
+                roots.retain(|r| r.path.starts_with(h));
+            }
+        }
+        Profile::MacDefault => {
+            // SystemBin roots are available in detector output but are never
+            // walked by the default walker; they remain in roots reporting.
+        }
+        Profile::FullDisk => {
+            // All detected roots are retained for roots reporting and explicit
+            // full-disk walking below; protected subtrees are still pruned.
+        }
     }
 
     // Sort by manager then path for stable output.

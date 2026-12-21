@@ -58,16 +58,17 @@ cargo doc --no-deps
 
 ## Install / upgrade
 
-The GitHub repository and releases are private. Release asset URLs therefore require
-GitHub authentication; an anonymous `curl` download may return HTTP 404 even while
-the release exists for repository collaborators.
+Release assets are public.
 
-### Install an authenticated release binary
+### Install a release binary
 
 ```sh
-# With GitHub CLI installed and authenticated:
-gh release download v0.2.0 --repo wartyzombies/CleaanUp \
-  --pattern 'cleaanup-v0.2.0-macos-aarch64*'
+# Download from GitHub Releases (no auth required for public assets):
+curl -fsSLO https://github.com/wartyzombies/CleaanUp/releases/download/v0.2.0/cleaanup-v0.2.0-macos-aarch64
+curl -fsSLO https://github.com/wartyzombies/CleaanUp/releases/download/v0.2.0/cleaanup-v0.2.0-macos-aarch64.sha256
+
+# Or with GitHub CLI:
+# gh release download v0.2.0 --repo wartyzombies/CleaanUp --pattern 'cleaanup-v0.2.0-macos-aarch64*'
 
 chmod +x cleaanup-v0.2.0-macos-aarch64
 mv cleaanup-v0.2.0-macos-aarch64 ~/.local/bin/cleaanup

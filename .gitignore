@@ -1,2 +1,5 @@
 /target
 .DS_Store
+.vtcode/
+vtcode.toml
+AGENTS.md.local-backup

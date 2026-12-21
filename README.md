@@ -56,6 +56,52 @@ cargo test --doc
 cargo doc --no-deps
 ```
 
+## Install / upgrade
+
+The GitHub repository and releases are private. Release asset URLs therefore require
+GitHub authentication; an anonymous `curl` download may return HTTP 404 even while
+the release exists for repository collaborators.
+
+### Install an authenticated release binary
+
+```sh
+# With GitHub CLI installed and authenticated:
+gh release download v0.2.0 --repo wartyzombies/CleaanUp \
+  --pattern 'cleaanup-v0.2.0-macos-aarch64*'
+
+chmod +x cleaanup-v0.2.0-macos-aarch64
+mv cleaanup-v0.2.0-macos-aarch64 ~/.local/bin/cleaanup
+~/.local/bin/cleaanup --version
+```
+
+Verify the downloaded checksum:
+
+```sh
+shasum -a 256 -c cleaanup-v0.2.0-macos-aarch64.sha256
+```
+
+### Upgrade
+
+```sh
+# Repeat with the latest tag:
+GH_TOKEN=$(gh auth token) gh release download v0.2.1 --repo wartyzombies/CleaanUp \
+  --pattern 'cleaanup-v0.2.1-macos-aarch64*'
+
+mv ~/.local/bin/cleaanup ~/.local/bin/cleaanup.backup
+chmod +x cleaanup-v0.2.1-macos-aarch64
+mv cleaanup-v0.2.1-macos-aarch64 ~/.local/bin/cleaanup
+~/.local/bin/cleaanup --version
+```
+
+To build locally instead:
+
+```sh
+git pull --ff-only origin master
+cargo build --release
+cp target/release/cleaanup ~/.local/bin/cleaanup
+~/.local/bin/cleaanup --version
+```
+
 ## Usage
 
 ```sh
